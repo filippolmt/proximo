@@ -128,7 +128,7 @@ services:
 
   dozzle:
     # Realtime container log viewer; open by default (no auth) — local only.
-    image: amir20/dozzle:v11.5.0
+    image: amir20/dozzle:v11.6.0
     profiles: [observability]
     restart: unless-stopped
     logging: *proximo-logging
