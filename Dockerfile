@@ -32,7 +32,7 @@ RUN GOOS=${TARGETOS} GOARCH=${TARGETARCH} go build -trimpath \
         -X github.com/filippolmt/proximo/internal/version.Date=${DATE}" \
       -o /out/ ./cmd/...
 
-FROM alpine:3.24
+FROM alpine:3.25
 RUN apk add --no-cache ca-certificates
 COPY --from=build /out/ /usr/local/bin/
 EXPOSE 5353/udp
