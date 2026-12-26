@@ -31,9 +31,10 @@ first: what it shows picks the branch.
 
 | `proximo status` shows | Read |
 | --- | --- |
-| A last line saying the proximo stack is not running or degraded | Run `proximo doctor`. A Remedy of `proximo up` is yours to run; any other is the developer's. Then run `proximo status` again: until the line is gone the routes listed may not answer, so no other row applies |
+| A last line saying the proximo stack is not running or degraded | Run `proximo doctor`. A Remedy of `proximo up` is yours to run; for any other, see the Remedy rule below. Then run `proximo status` again: until the line is gone the routes listed may not answer, so no other row applies |
 | A line `⚠ Listening on 0.0.0.0:…` (or `[::]`) | The stack predates the loopback-only Traefik: `proximo up` is yours to run, and it narrows it. A developer who wants a route reachable from another host has no setting for it; only a shared route is, on the mesh ([sharing](https://filippolmt.github.io/proximo/sharing.html)) |
 | No route for the container, or a route flagged with a warning | [`references/expose.md`](references/expose.md). A row `no route — observed for Incidents (…)` is inventory, not a fault: add no label to it. `(one-off container)` is a `docker compose run`, never routed by design — the route is served by `docker compose up` |
+| Routes, but **every** host, `traefik.<tld>` included, closes the connection — `curl: (35)` on HTTPS, `curl: (52)` on HTTP | Run `proximo doctor` and read *Traefik answers TLS on the loopback*. A Remedy of `docker restart <container>` is yours to run; then ask the host again. The cause is unknown, so report the Detail, not a diagnosis. [troubleshooting](https://filippolmt.github.io/proximo/troubleshooting.html#every-host-closes-the-connection) |
 | A route, but the host does not answer, answers 502/503, or the browser distrusts the certificate | [`references/routing.md`](references/routing.md) |
 | A route, the host answers, and the page itself is wrong | [`references/inspection.md`](references/inspection.md) |
 | A route, the host answers, and a request fails on the server — a 500, or an API call that comes back wrong | [`references/transcript.md`](references/transcript.md) |
@@ -56,8 +57,10 @@ reports Checks, and every failed Check carries a Remedy — the exact command. H
 over the ones that install, trust, or ask for a password: proximo's contract is
 that every mutation of a machine stays a command its owner typed. Run the
 read-only commands yourself, `proximo up` when the stack is down or degraded, and
-`proximo update` when a Remedy names it: both recreate only the stack's
-containers and change nothing on the host. Say which command you are running.
+`proximo update` or `docker restart <stack container>` when a Remedy names it:
+all three touch only the stack's containers and change nothing on the host. The
+restart drops the connections open through Traefik. Say which command you are
+running.
 
 **Recreating the stack empties the Exchange buffer.** Exchanges are held in
 memory and bounded, so whatever recreates the `inspector` — `proximo down` then

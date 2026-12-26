@@ -11,7 +11,7 @@ import (
 // Host port ownership. Which container publishes a host port is not a routing
 // question, so it lives beside routes rather than inside them.
 
-// PortOwner is the container publishing a host port, and whether it is one of
+// PortOwner is the container publishing a loopback port, and whether it is one of
 // proximo's own — which is the difference between a healthy machine and a
 // contested port.
 type PortOwner struct {
@@ -19,15 +19,17 @@ type PortOwner struct {
 	Stack     bool
 }
 
-// PublishedPorts maps each published host port, keyed by PortKey, to the
-// container publishing it. A Check asks who holds a port rather than whether it
+// LoopbackPorts maps each port published on the loopback, keyed by PortKey, to
+// the container publishing it. A port on every interface counts; one on another
+// address alone does not, because it leaves the loopback free: the peer services
+// on the mesh address, or a stranger on a LAN one. A Check asks who holds a port rather than whether it
 // is free: a healthy machine has :443 bound, by proximo.
 //
 // Docker is asked rather than inferred from a failed bind, because a bind is
 // not a reliable answer everywhere: on BSD (macOS) SO_REUSEADDR lets a
 // loopback-specific bind succeed while another process holds the wildcard
 // address, which is exactly how Docker publishes :80 and :443.
-func PublishedPorts(ctx context.Context) (map[string]PortOwner, error) {
+func LoopbackPorts(ctx context.Context) (map[string]PortOwner, error) {
 	cli, err := newClient()
 	if err != nil {
 		return nil, err
@@ -41,7 +43,7 @@ func PublishedPorts(ctx context.Context) (map[string]PortOwner, error) {
 	return portOwners(res.Items), nil
 }
 
-// PortKey is the map key PublishedPorts uses, e.g. "443/tcp".
+// PortKey is the map key LoopbackPorts uses, e.g. "443/tcp".
 func PortKey(port int, proto string) string {
 	return strconv.Itoa(port) + "/" + proto
 }
@@ -54,9 +56,11 @@ func portOwners(cs []container.Summary) map[string]PortOwner {
 			if p.PublicPort == 0 {
 				continue
 			}
-			// One port can be published on two addresses — Traefik on the
-			// loopback, the peer relay on the mesh address — so the stack's
-			// claim is never overwritten by a stranger's on another address.
+			if p.IP.IsValid() && !p.IP.IsLoopback() && !p.IP.IsUnspecified() {
+				continue
+			}
+			// Two containers can still claim one port, 127.0.0.1 and [::] for
+			// one, so the stack's claim is never overwritten by a stranger's.
 			k := PortKey(int(p.PublicPort), p.Type)
 			if owners[k].Stack && !isStack {
 				continue

@@ -56,6 +56,7 @@ func healthyEnv() Env {
 		AgentSkill: func() ([]skill.Copy, error) {
 			return []skill.Copy{{Dest: skill.Dest{Dir: "/home/dev/.claude/skills/proximo"}, State: skill.Current}}, nil
 		},
+		TLSHandshake: func(context.Context, string, string) error { return nil },
 	}
 }
 
@@ -75,6 +76,7 @@ func brokenEnv() Env {
 	env.Incidents = func(context.Context) (bool, error) { return false, nil }
 	env.StackSubnet = func(context.Context) (string, error) { return "172.18.0.0/16", nil }
 	env.Stack = func(context.Context) (docker.StackInfo, error) { return docker.StackInfo{}, nil }
+	env.TLSHandshake = func(context.Context, string, string) error { return errors.New("EOF") }
 	env.Routes = func(context.Context) ([]docker.Route, error) {
 		return []docker.Route{{Container: "web", Note: "api.test is served by shop-api-1"}}, nil
 	}
@@ -246,6 +248,105 @@ func TestPortHolderPicksTheRemedy(t *testing.T) {
 			}
 			if res.Remedy != tc.remedy {
 				t.Errorf("remedy = %q, want %q", res.Remedy, tc.remedy)
+			}
+		})
+	}
+}
+
+// The published port of Traefik is asked end to end, with the sentinel as SNI:
+// no route is involved, so the answer is about the stack alone.
+func TestTraefikHostAsksThePublishedPort(t *testing.T) {
+	env := healthyEnv()
+	var addr, name string
+	env.TLSHandshake = func(_ context.Context, a, n string) error {
+		addr, name = a, n
+		return nil
+	}
+	if res := outcomes(env)[IDTraefikHost]; res.Status != Pass {
+		t.Errorf("traefik-host = %+v, want pass", res)
+	}
+	if addr != "127.0.0.1:443" || name != "proximo-doctor.test" {
+		t.Errorf("asked %s for %s, want 127.0.0.1:443 for proximo-doctor.test", addr, name)
+	}
+}
+
+// The observed failure: the port accepts the connection and closes it without
+// a byte, while every other Check passes. The real handshake is used, so this
+// also proves that such a listener is an error and not a pass.
+func TestTraefikHostFailsWhenTheConnectionIsClosed(t *testing.T) {
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		for {
+			c, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			c.Close()
+		}
+	}()
+
+	for _, tc := range []struct {
+		name   string
+		holder PortHolder
+		who    string
+		remedy string
+	}{
+		{"published by the stack", PortStack, "proximo-traefik-1", "docker restart proximo-traefik-1"},
+		{"published by nothing", PortFree, "", "proximo up"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			env := healthyEnv()
+			env.PortHeldBy = func(context.Context, int, string) (PortHolder, string) { return tc.holder, tc.who }
+			var observed error
+			env.TLSHandshake = func(ctx context.Context, _, name string) error {
+				observed = tlsHandshake(ctx, ln.Addr().String(), name)
+				return observed
+			}
+			rep := Run(context.Background(), All(env))
+			failures := rep.Failures()
+			if len(failures) != 1 || failures[0].Check.ID != IDTraefikHost {
+				t.Fatalf("failures = %+v, want just traefik-host", failures)
+			}
+			res := failures[0].Result
+			if res.Remedy != tc.remedy {
+				t.Errorf("remedy = %q, want %q", res.Remedy, tc.remedy)
+			}
+			if !strings.Contains(res.Detail, observed.Error()) {
+				t.Errorf("detail %q does not carry the observed error %q", res.Detail, observed)
+			}
+		})
+	}
+}
+
+// A stack that is down, or a stranger on :443, is one cause already reported
+// by its own Check.
+func TestTraefikHostWaitsOnTheStackAndThePort(t *testing.T) {
+	for name, breakEnv := range map[string]func(*Env){
+		"stack down": func(env *Env) {
+			env.Stack = func(context.Context) (docker.StackInfo, error) { return docker.StackInfo{}, nil }
+		},
+		"port held by a stranger": func(env *Env) {
+			env.PortHeldBy = func(_ context.Context, port int, _ string) (PortHolder, string) {
+				if port == 443 {
+					return PortContainer, "nginx"
+				}
+				return PortStack, "proximo-traefik-1"
+			}
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			env := healthyEnv()
+			breakEnv(&env)
+			env.TLSHandshake = func(context.Context, string, string) error {
+				t.Error("the handshake ran although a prerequisite did not pass")
+				return nil
+			}
+			if res := outcomes(env)[IDTraefikHost]; res.Status != Skip {
+				t.Errorf("traefik-host = %+v, want skip", res)
 			}
 		})
 	}
@@ -426,6 +527,12 @@ func TestPreflightIsTheSubsetThatNeedsNoInstall(t *testing.T) {
 	want := []string{IDDocker, IDPortHTTP, IDPortHTTPS, IDPortDNS}
 	if strings.Join(ids, ",") != strings.Join(want, ",") {
 		t.Errorf("preflight = %v, want %v", ids, want)
+	}
+	// Neither `up` nor `install` may be blocked by the broken stack it would start.
+	for _, c := range PreInstall(healthyEnv()) {
+		if c.ID == IDTraefikHost {
+			t.Error("install is gated on Traefik answering")
+		}
 	}
 	// `up` changes no host configuration, so it must not be gated on whether
 	// browser trust could be installed.

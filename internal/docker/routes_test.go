@@ -347,11 +347,11 @@ func TestListensAreTraefikAndThePeerRelay(t *testing.T) {
 	}
 }
 
-// Traefik on the loopback and a stranger on another address can both publish
-// :443; the stack's claim is the one the port checks see.
-func TestPortOwnersKeepsTheStackOverAStrangerOnAnotherAddress(t *testing.T) {
+// The stack's claim is the one the port checks see, whatever order Docker lists
+// a stranger in.
+func TestPortOwnersKeepsTheStackOverAStranger(t *testing.T) {
 	stranger := container.Summary{Names: []string{"/lan-nginx"}, Ports: []container.PortSummary{
-		{IP: netip.MustParseAddr("192.168.1.10"), PublicPort: 443, PrivatePort: 443, Type: "tcp"},
+		{IP: netip.MustParseAddr("::"), PublicPort: 443, PrivatePort: 443, Type: "tcp"},
 	}}
 	traefik := container.Summary{Names: []string{"/proximo-traefik-1"}, Labels: map[string]string{RoleLabel: "traefik"}, Ports: []container.PortSummary{
 		{IP: netip.MustParseAddr("127.0.0.1"), PublicPort: 443, PrivatePort: 443, Type: "tcp"},
@@ -360,5 +360,38 @@ func TestPortOwnersKeepsTheStackOverAStrangerOnAnotherAddress(t *testing.T) {
 		if got := portOwners(cs)[PortKey(443, "tcp")]; got.Container != "proximo-traefik-1" || !got.Stack {
 			t.Errorf(":443 owner = %+v, want the stack's traefik", got)
 		}
+	}
+}
+
+// A stranger holds the loopback port when it publishes on the loopback or on
+// every interface. On a LAN address alone it leaves the port free for Traefik,
+// so it must not block `up`.
+func TestPortOwnersCountsAStrangerOnlyOnTheLoopback(t *testing.T) {
+	for ip, holds := range map[string]bool{"127.0.0.1": true, "0.0.0.0": true, "::": true, "192.168.1.10": false} {
+		cs := []container.Summary{{Names: []string{"/nginx"}, Ports: []container.PortSummary{
+			{IP: netip.MustParseAddr(ip), PublicPort: 443, PrivatePort: 443, Type: "tcp"},
+		}}}
+		if _, ok := portOwners(cs)[PortKey(443, "tcp")]; ok != holds {
+			t.Errorf("a stranger on %s holds :443 = %v, want %v", ip, ok, holds)
+		}
+	}
+}
+
+// On a machine that shares, the peer relay publishes :443 on the mesh address:
+// that is not the loopback port the Checks ask about, so it is never the owner.
+func TestPortOwnersIgnoresThePeerRelay(t *testing.T) {
+	relay := container.Summary{Names: []string{"/proximo-peer-relay-1"}, Labels: map[string]string{RoleLabel: peerRelayRole}, Ports: []container.PortSummary{
+		{IP: netip.MustParseAddr("100.89.88.2"), PublicPort: 443, PrivatePort: 443, Type: "tcp"},
+	}}
+	traefik := container.Summary{Names: []string{"/proximo-traefik-1"}, Labels: map[string]string{RoleLabel: "traefik"}, Ports: []container.PortSummary{
+		{IP: netip.MustParseAddr("127.0.0.1"), PublicPort: 443, PrivatePort: 443, Type: "tcp"},
+	}}
+	for _, cs := range [][]container.Summary{{traefik, relay}, {relay, traefik}} {
+		if got := portOwners(cs)[PortKey(443, "tcp")]; got.Container != "proximo-traefik-1" {
+			t.Errorf(":443 owner = %+v, want the stack's traefik", got)
+		}
+	}
+	if got, ok := portOwners([]container.Summary{relay})[PortKey(443, "tcp")]; ok {
+		t.Errorf(":443 owner = %+v with the relay alone, want none", got)
 	}
 }

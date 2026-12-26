@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 
@@ -27,6 +28,7 @@ const (
 	IDStackSubnet  = "stack-subnet"
 	IDStackVersion = "stack-version"
 	IDStackImage   = "stack-image"
+	IDTraefikHost  = "traefik-host"
 	IDDNSServer    = "dns-server"
 	IDDNSResolver  = "dns-resolver"
 	IDAccessLog    = "access-log"
@@ -209,6 +211,28 @@ func All(env Env) []Check {
 			},
 		},
 		Check{
+			ID:    IDTraefikHost,
+			Name:  "Traefik answers TLS on the loopback",
+			Doc:   "every-host-closes-the-connection",
+			Needs: []string{IDStack, IDPortHTTPS},
+			Run: func(ctx context.Context) Result {
+				// The sentinel has no route, so Traefik completes the handshake
+				// with its default certificate whatever the projects are doing.
+				server := net.JoinHostPort(loopback, "443")
+				detail, ok := answersTLS(ctx, env, server, sentinel)
+				if ok {
+					return Passed("%s", detail)
+				}
+				// `up` leaves an unchanged running container as it is, so only
+				// a restart reaches a Traefik that publishes the port.
+				remedy := "proximo up"
+				if holder, who := env.PortHeldBy(ctx, 443, "tcp"); holder == PortStack {
+					remedy = "docker restart " + who
+				}
+				return Failed(remedy, "%s", detail)
+			},
+		},
+		Check{
 			ID:    IDDNSServer,
 			Name:  "The proximo DNS server answers",
 			Doc:   "dns-name-does-not-resolve",
@@ -380,6 +404,15 @@ func Preflight(env Env) []Check {
 		portCheck(env, IDPortHTTPS, 443, "tcp", "port-443-or-80-already-in-use"),
 		portCheck(env, IDPortDNS, config.DNSPort, "udp", "dns-port-already-in-use"),
 	}
+}
+
+// answersTLS reports whether server completes a TLS handshake for name, in the
+// words the Checks that ask it share. Each keeps its own Remedy.
+func answersTLS(ctx context.Context, env Env, server, name string) (detail string, ok bool) {
+	if err := env.TLSHandshake(ctx, server, name); err != nil {
+		return fmt.Sprintf("%s did not complete a TLS handshake for %s: %v", server, name, err), false
+	}
+	return fmt.Sprintf("%s completes a TLS handshake for %s", server, name), true
 }
 
 // loopback is the address every proximo name resolves to.

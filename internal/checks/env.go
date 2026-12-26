@@ -59,7 +59,9 @@ type Env struct {
 	ResolverRemedy string
 	CertutilRemedy string
 
-	FileExists    func(path string) bool
+	FileExists func(path string) bool
+	// PortHeldBy says who holds a port on the loopback, and the container's name
+	// when one does.
 	PortHeldBy    func(ctx context.Context, port int, proto string) (PortHolder, string)
 	QueryLocal    func(ctx context.Context, name string) (string, error)
 	SystemResolve func(ctx context.Context, name string) (string, error)
@@ -151,7 +153,7 @@ func DefaultEnv(tld string) (Env, error) {
 		SystemTrusted:       tls.SystemTrusted,
 		NSSTrusted:          tls.NSSTrusted,
 		CertutilInstallable: tls.CertutilInstallable,
-		PortHeldBy:          portHeldBy(once(docker.PublishedPorts)),
+		PortHeldBy:          portHeldBy(once(docker.LoopbackPorts)),
 		Docker:              DockerReachable,
 		Stack:               docker.StackStatus,
 		AccessLog:           docker.StackRecordsAccessLog,
@@ -244,15 +246,17 @@ func held(port int, proto string) bool {
 // pathological case, not the normal one.
 const dialTimeout = time.Second
 
-// handshakeTimeout bounds the peer relay's TLS question. Unlike dialTimeout it
-// dials the mesh address, where a dropped packet looks like silence.
+// handshakeTimeout bounds the TLS questions. Unlike dialTimeout it also covers
+// the mesh address, where a dropped packet looks like silence, and a listener
+// that accepts and then says nothing.
 const handshakeTimeout = 5 * time.Second
 
 func tlsHandshake(ctx context.Context, addr, serverName string) error {
 	ctx, cancel := context.WithTimeout(ctx, handshakeTimeout)
 	defer cancel()
-	// The certificate is not judged here: peer-intermediate owns that, and a
-	// leaf under the team root is not in this machine's trust store anyway.
+	// The certificate is not judged here: the trust Checks and peer-intermediate
+	// own that, and neither a leaf under the team root nor Traefik's default
+	// certificate would verify on this machine anyway.
 	d := cryptotls.Dialer{Config: &cryptotls.Config{ServerName: serverName, InsecureSkipVerify: true}}
 	c, err := d.DialContext(ctx, "tcp", addr)
 	if err != nil {

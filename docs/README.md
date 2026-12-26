@@ -196,6 +196,7 @@ Why a design is the way it is, and what was rejected on the way.
 [DNS name does not resolve](troubleshooting.md#dns-name-does-not-resolve) ·
 [DNS port already in use](troubleshooting.md#dns-port-already-in-use) ·
 [Port 443 or 80 already in use](troubleshooting.md#port-443-or-80-already-in-use) ·
+[Every host closes the connection](troubleshooting.md#every-host-closes-the-connection) ·
 [macOS UDP forwarding](troubleshooting.md#macos-udp-forwarding) ·
 [Certificate warnings in Firefox or Chrome](troubleshooting.md#certificate-warnings-in-firefox-or-chrome) ·
 [proximo was run under sudo](troubleshooting.md#proximo-was-run-under-sudo) ·
