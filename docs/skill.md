@@ -85,9 +85,9 @@ all rather than the docs being enough:
 - **A Remedy that changes the host is the developer's to run.** proximo's
   contract is that every mutation of a machine stays a command its owner typed,
   so an agent hands over anything that installs, trusts, or asks for a password.
-  `proximo up`, `proximo update` and the `docker restart` of a stack container
-  change nothing on the host, so an agent runs them itself: `up` when the stack
-  is down or degraded, the other two when a Remedy names them.
+  What touches only the stack's containers it runs itself; which commands, and
+  when, is stated once, in
+  [`SKILL.md`](https://github.com/filippolmt/proximo/blob/main/skills/proximo/SKILL.md).
 - **`proximo errors dom` prints a path, never the page.** A DOM Snapshot is
   hundreds of kilobytes; it is there to be grepped, not read into a context
   window.

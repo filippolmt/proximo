@@ -32,7 +32,7 @@ INSPECT_URL  := https://inspected.test
 FAILING_URL  := https://failing.test
 OPEN         := $(if $(filter darwin,$(GOOS)),open,xdg-open)
 
-.PHONY: build build-all test test-image doc fmt-check check vet tidy check-links skill-refs \
+.PHONY: build build-all test test-image doc fmt fmt-check check vet tidy check-links skill-refs \
 	install up down status doctor errors uninstall \
 	demo demo-down e2e e2e-inspect e2e-transcript e2e-incident e2e-down clean
 
@@ -72,6 +72,10 @@ doc:
 fmt-check:
 	@unformatted=$$(docker run $(DOCKER_FLAGS) $(GO_IMAGE) gofmt -l .); \
 	if [ -n "$$unformatted" ]; then echo "not gofmt-formatted:"; echo "$$unformatted"; exit 1; fi
+
+## fmt: gofmt every file in place
+fmt:
+	docker run $(DOCKER_FLAGS) $(GO_IMAGE) gofmt -w .
 
 ## check: every check CI runs (build, vet, gofmt, tidy, tests) plus the links
 check: test-image

@@ -18,6 +18,7 @@ make check      # everything CI checks, plus the links: run it before a commit
 make test       # run the test suite (always Linux, in the golang image + docker CLI)
 make test PKG=./internal/docker RUN=TestImageRef   # one package, one test (-v)
 make vet        # go vet
+make fmt        # gofmt every file in place
 make fmt-check  # fail on files gofmt would change
 make tidy       # go mod tidy
 make doc SYM=github.com/moby/moby/client.Client.NetworkList  # go doc, dependencies included

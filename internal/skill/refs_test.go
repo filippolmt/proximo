@@ -5,6 +5,7 @@ import (
 	"flag"
 	"os"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 )
@@ -69,6 +70,52 @@ func TestSkillLinksOutAreAbsolute(t *testing.T) {
 	if err != nil {
 		t.Fatalf("walk skill: %v", err)
 	}
+}
+
+var siteLink = regexp.MustCompile(regexp.QuoteMeta(Site) + `([\w/-]+)\.html(?:#([\w-]+))?`)
+
+// An absolute link is invisible to the offline link check, so a renamed section
+// would break every installed copy in silence. Each one is resolved against the
+// docs/ file its page is built from.
+func TestSkillLinksToTheSiteResolve(t *testing.T) {
+	root := filepath.Join(repoRoot, "skills", Name)
+	links := 0
+	err := filepath.WalkDir(root, func(path string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		for _, m := range siteLink.FindAllStringSubmatch(string(data), -1) {
+			links++
+			page, err := os.ReadFile(filepath.Join(repoRoot, "docs", m[1]+".md"))
+			if err != nil {
+				t.Errorf("%s links to %s, which has no page in docs/", path, m[0])
+				continue
+			}
+			if m[2] != "" && !hasHeading(string(page), m[2]) {
+				t.Errorf("%s links to %s, which has no such section", path, m[0])
+			}
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("walk skill: %v", err)
+	}
+	if links == 0 {
+		t.Error("no link to the site found in skills/proximo: the pattern no longer matches")
+	}
+}
+
+func hasHeading(page, anchor string) bool {
+	for _, line := range strings.Split(page, "\n") {
+		if strings.HasPrefix(line, "#") && slug(strings.TrimLeft(line, "#")) == anchor {
+			return true
+		}
+	}
+	return false
 }
 
 // withinSkill reports whether a relative target stays inside the Skill tree.

@@ -186,6 +186,8 @@ jobs:
             || { echo "FAIL: nothing was skipped behind the install gate"; exit 1; }
           echo "$out" | grep -q "✔ The running stack records Incidents" \
             || { echo "FAIL: the published stack does not record Incidents"; exit 1; }
+          echo "$out" | grep -q "✔ Traefik answers TLS on the loopback" \
+            || { echo "FAIL: Traefik did not answer TLS on its published port"; exit 1; }
 
       # A plain `up` clears the sticky override and resolves the ref the CLI
       # computes for itself. Pinning the expected tag here means a broken
