@@ -362,3 +362,22 @@ func TestPortOwnersKeepsTheStackOverAStrangerOnAnotherAddress(t *testing.T) {
 		}
 	}
 }
+
+// On a machine that shares, the peer relay publishes :443 on the mesh address:
+// that is not the loopback port the Checks ask about, so it is never the owner.
+func TestPortOwnersIgnoresThePeerRelay(t *testing.T) {
+	relay := container.Summary{Names: []string{"/proximo-peer-relay-1"}, Labels: map[string]string{RoleLabel: peerRelayRole}, Ports: []container.PortSummary{
+		{IP: netip.MustParseAddr("100.89.88.2"), PublicPort: 443, PrivatePort: 443, Type: "tcp"},
+	}}
+	traefik := container.Summary{Names: []string{"/proximo-traefik-1"}, Labels: map[string]string{RoleLabel: "traefik"}, Ports: []container.PortSummary{
+		{IP: netip.MustParseAddr("127.0.0.1"), PublicPort: 443, PrivatePort: 443, Type: "tcp"},
+	}}
+	for _, cs := range [][]container.Summary{{traefik, relay}, {relay, traefik}} {
+		if got := portOwners(cs)[PortKey(443, "tcp")]; got.Container != "proximo-traefik-1" {
+			t.Errorf(":443 owner = %+v, want the stack's traefik", got)
+		}
+	}
+	if got, ok := portOwners([]container.Summary{relay})[PortKey(443, "tcp")]; ok {
+		t.Errorf(":443 owner = %+v with the relay alone, want none", got)
+	}
+}

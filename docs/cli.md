@@ -436,6 +436,7 @@ proximo doctor
 ✔ The stack network is on the declared subnet — 10.101.0.0/24
 ✔ The stack matches the installed CLI version — 0.4.0
 ✔ The stack runs the image this CLI pins — ghcr.io/filippolmt/proximo:v0.4.0
+✔ Traefik answers TLS on the loopback — 127.0.0.1:443 completes a TLS handshake for proximo-doctor.test
 ✔ The proximo DNS server answers — proximo-doctor.test answers 127.0.0.1 on 127.0.0.1:5354
 ✔ The host resolver uses the proximo DNS server — proximo-doctor.test resolves to 127.0.0.1
 ✔ Every routed container is served — 3 route(s)
@@ -458,6 +459,13 @@ The two DNS checks are one answer. *The proximo DNS server answers* queries
 the same name. A VPN produces exactly the pair above — the first passes, the
 second fails — and that pair **is** the answer: proximo is healthy, the host is
 not sending it the query.
+
+*Traefik answers TLS on the loopback* is the one check that crosses Traefik's
+published port. Containers that run and a port that is held do not prove that a
+connection from the host gets an answer. It does not judge the certificate, and
+its Remedy is a `docker restart` of the container publishing `443`, or
+`proximo up` when none does:
+[Every host closes the connection](troubleshooting.md#every-host-closes-the-connection).
 
 A check that the environment could not answer is **skipped**, naming what it
 waited on, so one cause never produces a dozen red lines:

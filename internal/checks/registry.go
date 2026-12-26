@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"fmt"
+	"net"
 	"slices"
 	"strings"
 
@@ -27,6 +28,7 @@ const (
 	IDStackSubnet  = "stack-subnet"
 	IDStackVersion = "stack-version"
 	IDStackImage   = "stack-image"
+	IDTraefikHost  = "traefik-host"
 	IDDNSServer    = "dns-server"
 	IDDNSResolver  = "dns-resolver"
 	IDAccessLog    = "access-log"
@@ -206,6 +208,28 @@ func All(env Env) []Check {
 					return Failed("proximo update", "the running watcher publishes no Incident API, so nothing reports that a container exited, restarted or was OOM-killed")
 				}
 				return Passed("what the runtime declares about a container is recorded")
+			},
+		},
+		Check{
+			ID:    IDTraefikHost,
+			Name:  "Traefik answers TLS on the loopback",
+			Doc:   "every-host-closes-the-connection",
+			Needs: []string{IDStack, IDPortHTTPS},
+			Run: func(ctx context.Context) Result {
+				// The sentinel has no route, so Traefik completes the handshake
+				// with its default certificate whatever the projects are doing.
+				server := net.JoinHostPort(loopback, "443")
+				err := env.TLSHandshake(ctx, server, sentinel)
+				if err == nil {
+					return Passed("%s completes a TLS handshake for %s", server, sentinel)
+				}
+				// `up` leaves an unchanged running container as it is, so only
+				// a restart reaches a Traefik that publishes the port.
+				remedy := "proximo up"
+				if holder, who := env.PortHeldBy(ctx, 443, "tcp"); holder == PortStack {
+					remedy = "docker restart " + who
+				}
+				return Failed(remedy, "%s did not complete a TLS handshake for %s: %v", server, sentinel, err)
 			},
 		},
 		Check{

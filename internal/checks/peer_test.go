@@ -34,7 +34,7 @@ func sharingEnv() Env {
 	}
 	env.InterfaceAddrs = func() ([]net.Addr, error) { return nil, nil }
 	env.TLSHandshake = func(_ context.Context, addr, _ string) error {
-		if addr != "100.89.88.2:443" {
+		if addr != "100.89.88.2:443" && addr != "127.0.0.1:443" {
 			return errors.New("wrong address " + addr)
 		}
 		return nil
@@ -126,13 +126,22 @@ func TestPeerDNSSaysWhetherTheAddressIsHeld(t *testing.T) {
 // the mesh address is held at all.
 func TestPeerRelaySaysWhetherTheAddressIsHeld(t *testing.T) {
 	env := sharingEnv()
-	env.TLSHandshake = func(context.Context, string, string) error { return errors.New("connection refused") }
+	env.TLSHandshake = func(_ context.Context, addr, _ string) error {
+		if addr == "127.0.0.1:443" {
+			return nil
+		}
+		return errors.New("connection refused")
+	}
 	r := outcomes(env)
 	if r[IDPeerRelay].Status != Fail || r[IDPeerRelay].Remedy != "proximo up" || !strings.Contains(r[IDPeerRelay].Detail, "held by no interface") {
 		t.Errorf("peer-relay = %+v", r[IDPeerRelay])
 	}
 	if r[IDStack].Status != Pass {
 		t.Errorf("stack = %+v", r[IDStack])
+	}
+	// The relay down says nothing about Traefik's own port.
+	if r[IDTraefikHost].Status != Pass {
+		t.Errorf("traefik-host = %+v", r[IDTraefikHost])
 	}
 }
 

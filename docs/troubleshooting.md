@@ -99,6 +99,39 @@ sudo lsof -nP -iTCP:443 -sTCP:LISTEN # a process on this host holds it
 
 Stop the conflicting listener, then bring the stack back up with `proximo up`.
 
+## Every host closes the connection
+
+Every route fails from the host, the stack's own `traefik.<tld>` included: the
+connection to `127.0.0.1` is accepted, then closed without a byte.
+
+```
+$ curl https://traefik.test/
+curl: (35) TLS connect error
+$ curl http://traefik.test/
+curl: (52) Empty reply from server
+```
+
+The containers are running and the ports are published, so `proximo status` looks
+healthy. `proximo doctor` asks the published port itself: *Traefik answers TLS on
+the loopback* completes a TLS handshake with `127.0.0.1:443`, and its failure
+carries the error it observed. If only one host fails, this is not the cause: see
+[Container not routed](#container-not-routed).
+
+Restart the container the Remedy names:
+
+```sh
+docker restart proximo-traefik-1
+```
+
+It drops the connections open through Traefik, and changes nothing else.
+`proximo up` does not help here: it leaves an unchanged running container as it
+is. It is the Remedy only when no stack container publishes `443`.
+
+**The cause is unknown.** The restart recovered the one case observed, on Docker
+Desktop for macOS ([#213](https://github.com/filippolmt/proximo/issues/213)). If
+it happens to you, add what `proximo doctor` printed to that issue before
+restarting.
+
 ## macOS UDP forwarding
 
 `127.0.0.1:5354/udp` relies on the Docker VM forwarding UDP. It works on

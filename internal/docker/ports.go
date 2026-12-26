@@ -54,9 +54,13 @@ func portOwners(cs []container.Summary) map[string]PortOwner {
 			if p.PublicPort == 0 {
 				continue
 			}
-			// One port can be published on two addresses — Traefik on the
-			// loopback, the peer relay on the mesh address — so the stack's
-			// claim is never overwritten by a stranger's on another address.
+			// The peer services publish on the mesh address alone, so they do
+			// not hold the loopback port the Checks ask about.
+			if isStack && p.IP.IsValid() && !p.IP.IsLoopback() && !p.IP.IsUnspecified() {
+				continue
+			}
+			// One port can be published on two addresses, so the stack's claim
+			// is never overwritten by a stranger's on another address.
 			k := PortKey(int(p.PublicPort), p.Type)
 			if owners[k].Stack && !isStack {
 				continue
