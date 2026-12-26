@@ -3,6 +3,7 @@ package checks
 import (
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -74,6 +75,38 @@ func TestEverySectionIsCheckedOrDeclaredUnverifiable(t *testing.T) {
 		case checked[anchor]:
 			t.Errorf("#%s is checked and also listed as unverifiable", anchor)
 		}
+	}
+}
+
+// The healthy report printed in docs/cli.md is what a developer compares theirs
+// against, so it lists every Check, in order. The peer Checks are left out: they
+// have a table of their own, and an unconfigured machine skips them.
+func TestTheDocumentedReportListsEveryCheck(t *testing.T) {
+	data, err := os.ReadFile("../../docs/cli.md")
+	if err != nil {
+		t.Fatalf("read cli.md: %v", err)
+	}
+	var got []string
+	for _, line := range strings.Split(string(data), "\n") {
+		if name, ok := strings.CutPrefix(line, "✔ "); ok {
+			name, _, _ = strings.Cut(name, " — ")
+			got = append(got, name)
+		}
+	}
+
+	env := healthyEnv()
+	peer := map[string]bool{}
+	for _, c := range peerChecks(env) {
+		peer[c.ID] = true
+	}
+	var want []string
+	for _, c := range All(env) {
+		if !peer[c.ID] {
+			want = append(want, c.Name)
+		}
+	}
+	if !slices.Equal(got, want) {
+		t.Errorf("the report in docs/cli.md lists\n  %s\nwant\n  %s", strings.Join(got, "\n  "), strings.Join(want, "\n  "))
 	}
 }
 
