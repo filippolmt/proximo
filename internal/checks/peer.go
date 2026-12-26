@@ -164,12 +164,11 @@ func peerChecks(env Env) []Check {
 				// through the relay. A completed handshake is the proof: whether
 				// the certificate is valid is peer-intermediate's question.
 				server := net.JoinHostPort(p.Address, strconv.Itoa(config.PeerRelayPort))
-				err := env.TLSHandshake(ctx, server, sentinel)
-				if err == nil {
-					return Passed("%s completes a TLS handshake for %s", server, sentinel)
+				detail, ok := answersTLS(ctx, env, server, sentinel)
+				if ok {
+					return Passed("%s", detail)
 				}
-				held := heldDetail(env, p.Address)
-				return Failed("proximo up", "%s did not complete a TLS handshake for %s: %v; %s %s", server, sentinel, err, p.Address, held)
+				return Failed("proximo up", "%s; %s %s", detail, p.Address, heldDetail(env, p.Address))
 			},
 		},
 		{

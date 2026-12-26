@@ -219,9 +219,9 @@ func All(env Env) []Check {
 				// The sentinel has no route, so Traefik completes the handshake
 				// with its default certificate whatever the projects are doing.
 				server := net.JoinHostPort(loopback, "443")
-				err := env.TLSHandshake(ctx, server, sentinel)
-				if err == nil {
-					return Passed("%s completes a TLS handshake for %s", server, sentinel)
+				detail, ok := answersTLS(ctx, env, server, sentinel)
+				if ok {
+					return Passed("%s", detail)
 				}
 				// `up` leaves an unchanged running container as it is, so only
 				// a restart reaches a Traefik that publishes the port.
@@ -229,7 +229,7 @@ func All(env Env) []Check {
 				if holder, who := env.PortHeldBy(ctx, 443, "tcp"); holder == PortStack {
 					remedy = "docker restart " + who
 				}
-				return Failed(remedy, "%s did not complete a TLS handshake for %s: %v", server, sentinel, err)
+				return Failed(remedy, "%s", detail)
 			},
 		},
 		Check{
@@ -404,6 +404,15 @@ func Preflight(env Env) []Check {
 		portCheck(env, IDPortHTTPS, 443, "tcp", "port-443-or-80-already-in-use"),
 		portCheck(env, IDPortDNS, config.DNSPort, "udp", "dns-port-already-in-use"),
 	}
+}
+
+// answersTLS reports whether server completes a TLS handshake for name, in the
+// words the Checks that ask it share. Each keeps its own Remedy.
+func answersTLS(ctx context.Context, env Env, server, name string) (detail string, ok bool) {
+	if err := env.TLSHandshake(ctx, server, name); err != nil {
+		return fmt.Sprintf("%s did not complete a TLS handshake for %s: %v", server, name, err), false
+	}
+	return fmt.Sprintf("%s completes a TLS handshake for %s", server, name), true
 }
 
 // loopback is the address every proximo name resolves to.

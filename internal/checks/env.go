@@ -59,7 +59,9 @@ type Env struct {
 	ResolverRemedy string
 	CertutilRemedy string
 
-	FileExists    func(path string) bool
+	FileExists func(path string) bool
+	// PortHeldBy says who holds a port on the loopback, and the container's name
+	// when one does.
 	PortHeldBy    func(ctx context.Context, port int, proto string) (PortHolder, string)
 	QueryLocal    func(ctx context.Context, name string) (string, error)
 	SystemResolve func(ctx context.Context, name string) (string, error)
@@ -151,7 +153,7 @@ func DefaultEnv(tld string) (Env, error) {
 		SystemTrusted:       tls.SystemTrusted,
 		NSSTrusted:          tls.NSSTrusted,
 		CertutilInstallable: tls.CertutilInstallable,
-		PortHeldBy:          portHeldBy(once(docker.PublishedPorts)),
+		PortHeldBy:          portHeldBy(once(docker.LoopbackPorts)),
 		Docker:              DockerReachable,
 		Stack:               docker.StackStatus,
 		AccessLog:           docker.StackRecordsAccessLog,

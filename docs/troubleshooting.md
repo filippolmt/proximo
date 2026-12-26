@@ -85,7 +85,9 @@ Traefik publishes `443` and `80` on `127.0.0.1`. If another service already
 listens there (another reverse proxy, a local web server, an old Traefik), the
 stack fails to start with a Docker error like
 `Bind for 127.0.0.1:443 failed: port is already allocated`. On Linux a listener
-on every interface (`0.0.0.0:443`) holds the loopback address too.
+on every interface (`0.0.0.0:443`) holds the loopback address too. A container
+that publishes the port on another address alone, a LAN one for example, does not
+conflict.
 
 `proximo install` and `proximo up` check this before touching anything, and
 `proximo doctor` reports it any time. All three ask *who* holds the port rather
@@ -129,8 +131,8 @@ is. It is the Remedy only when no stack container publishes `443`.
 
 **The cause is unknown.** The restart recovered the one case observed, on Docker
 Desktop for macOS ([#213](https://github.com/filippolmt/proximo/issues/213)). If
-it happens to you, add what `proximo doctor` printed to that issue before
-restarting.
+it happens to you, save what `proximo doctor` prints before restarting, and open
+a new issue that links to that one.
 
 ## macOS UDP forwarding
 

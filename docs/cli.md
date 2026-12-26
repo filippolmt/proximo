@@ -436,6 +436,8 @@ proximo doctor
 ✔ The stack network is on the declared subnet — 10.101.0.0/24
 ✔ The stack matches the installed CLI version — 0.4.0
 ✔ The stack runs the image this CLI pins — ghcr.io/filippolmt/proximo:v0.4.0
+✔ The running stack records access logs — every route produces an Exchange
+✔ The running stack records Incidents — what the runtime declares about a container is recorded
 ✔ Traefik answers TLS on the loopback — 127.0.0.1:443 completes a TLS handshake for proximo-doctor.test
 ✔ The proximo DNS server answers — proximo-doctor.test answers 127.0.0.1 on 127.0.0.1:5354
 ✔ The host resolver uses the proximo DNS server — proximo-doctor.test resolves to 127.0.0.1
