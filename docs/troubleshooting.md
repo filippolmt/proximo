@@ -239,10 +239,10 @@ A container with proximo labels is not reachable. Check in order:
 3. **Port ambiguity** — if the image `EXPOSE`s zero or several ports and no
    `proximo.port` is set, the container is skipped; `proximo status` shows it
    flagged (`⚠ set proximo.port`). Add an explicit `proximo.port`.
-4. **No usable credential** — a `proximo.auth` that is blank, or whose every
-   pair is invalid, withholds the route; `proximo status` shows it flagged
+4. **No usable credential** — `proximo status` shows the route flagged
    (`⚠ not served — proximo.auth has no usable credential`) with the cause. Fix
-   the pair it names, or remove the label to serve the route open.
+   the entry it names: see
+   [`proximo.auth`](routing.md#proximo-middlewares--auth-cors-custom-headers).
 5. **Host taken by another container** — `proximo status` lists it with the
    reason and the winner: see
    [A host collision is reported](#a-host-collision-is-reported).

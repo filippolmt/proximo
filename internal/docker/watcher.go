@@ -225,6 +225,13 @@ func (rc routedContainer) servedQualified(h string) string {
 	return ""
 }
 
+// nativeClaims is what is left of a route proximo does not serve: the hosts its
+// own traefik.* rule claims, which Traefik's Docker provider serves regardless.
+// With no host of its own it takes part in resolveRoutes and is never kept.
+func (rc routedContainer) nativeClaims() routedContainer {
+	return routedContainer{name: rc.name, id: rc.id, proximo: true, natives: rc.natives}
+}
+
 // Invariant (enforced at the sole constructor, classify): a routedContainer is
 // either TCP-routed (tcpPorts non-empty; port/path/strip are then unused and
 // tcpTLS is one of tcpTLSTerminate/tcpTLSPassthrough) or HTTP-routed. Direct
@@ -455,7 +462,7 @@ func (w *Watcher) reconcile(ctx context.Context) error {
 	traefikID, traefikNets := findStackContainer(containers, traefikRole)
 	if traefikID == "" {
 		// Traefik not running yet: the inventory says every route is down.
-		w.writeInventory(routesOf(ctx, inspect, containers, w.tld, PeerNames{}))
+		w.writeInventory(routesOf(ctx, inspect, containers, w.tld, PeerNames{}, nil))
 		// No route is served, so the warnings no longer hold: say them again
 		// when Traefik is back.
 		w.loggedWarnings = map[string]bool{}
@@ -468,6 +475,7 @@ func (w *Watcher) reconcile(ctx context.Context) error {
 
 	desired := map[string]bool{}
 	inspectDesired := map[string]bool{}
+	unhashed := map[string]string{}
 	var routed []routedContainer
 	for _, c := range containers {
 		if !isRouted(c) {
@@ -490,9 +498,14 @@ func (w *Watcher) reconcile(ctx context.Context) error {
 				inspectDesired[netID] = true
 			}
 		}
-		if rc, ok := w.buildRouted(ctx, inspect, c); ok {
-			routed = append(routed, rc)
+		rc, ok, why := w.buildRouted(ctx, inspect, c)
+		if why != "" {
+			unhashed[c.ID] = why
 		}
+		if !ok {
+			rc = rc.nativeClaims()
+		}
+		routed = append(routed, rc)
 	}
 	// The dashboard self-route is rebuilt every pass, independently of the
 	// container list: the Traefik container itself stays excluded by
@@ -535,7 +548,7 @@ func (w *Watcher) reconcile(ctx context.Context) error {
 	w.syncCerts(routed)
 	// The same rows `proximo status` prints, from the same classifier and the
 	// same inspections; the peer names are the ones this pass served.
-	w.writeInventory(routesOf(ctx, inspect, containers, w.tld, w.peer.Names()))
+	w.writeInventory(routesOf(ctx, inspect, containers, w.tld, w.peer.Names(), unhashed))
 	return nil
 }
 
@@ -700,7 +713,7 @@ func classify(ctx context.Context, inspect inspector, c container.Summary, tld s
 			// proximo.auth to guard a TCP service would otherwise be silently
 			// exposed — and drop them so they never leak into the route or its
 			// replica identity.
-			if !rc.mw.empty() || info.middleware.authWithheld != "" {
+			if !rc.mw.empty() || info.middleware.authUnusable != "" {
 				info.tcpIgnoredHTTP = append(info.tcpIgnoredHTTP, "middlewares (auth/cors/headers)")
 			}
 			if strings.TrimSpace(c.Labels[proximoPathLabel]) != "" {
@@ -734,7 +747,7 @@ func classify(ctx context.Context, inspect inspector, c container.Summary, tld s
 		rc.inspect = isProximoInspect(c.Labels)
 		rc.share = isTruthyLabel(c.Labels, proximoShareLabel)
 
-		if info.middleware.authWithheld != "" {
+		if info.middleware.authUnusable != "" {
 			return rc, false, info
 		}
 
@@ -753,8 +766,9 @@ func classify(ctx context.Context, inspect inspector, c container.Summary, tld s
 // through the watcher's Docker client, logs the diagnostics classify returns and
 // hashes the basic-auth passwords. ok=false means the container gets no
 // route/cert (e.g. ambiguous port, no usable proximo.auth credential, or a
-// native container with no Host rule).
-func (w *Watcher) buildRouted(ctx context.Context, inspect inspector, c container.Summary) (routedContainer, bool) {
+// native container with no Host rule). unhashed is the note for a route withheld
+// because no password could be hashed, the one cause classify cannot see.
+func (w *Watcher) buildRouted(ctx context.Context, inspect inspector, c container.Summary) (rc routedContainer, ok bool, unhashed string) {
 	rc, ok, info := classify(ctx, inspect, c, w.tld)
 	for _, h := range info.invalidHosts {
 		log.Printf("proximo watcher: container %s: ignoring invalid host %q in %s", rc.name, h, proximoHostsLabel)
@@ -781,8 +795,8 @@ func (w *Watcher) buildRouted(ctx context.Context, inspect inspector, c containe
 		log.Printf("proximo watcher: container %s: %s set on a TCP route but ignored — SNI routing has no HTTP layer; remove the label or drop %s if you need HTTP middlewares/path", rc.name, lbl, proximoTCPPortLabel)
 	}
 	logMiddlewareWarnings(rc.name, info.middleware)
-	if info.middleware.authWithheld != "" && !rc.isTCP() {
-		log.Printf("proximo watcher: container %s: not routed: %s", rc.name, info.middleware.authWithheld)
+	if info.middleware.authUnusable != "" && !rc.isTCP() {
+		log.Printf("proximo watcher: container %s: not routed: %s", rc.name, info.middleware.authUnusable)
 	}
 	// Hashed here rather than when the router is written, so a route left with no
 	// credential is withheld from every step that follows: router, certificate,
@@ -790,16 +804,19 @@ func (w *Watcher) buildRouted(ctx context.Context, inspect inspector, c containe
 	if ok && len(rc.mw.auth) > 0 {
 		w.materializeAuth(&rc)
 		if len(rc.mw.auth) == 0 {
-			log.Printf("proximo watcher: container %s: not routed: no %s password could be hashed", rc.name, proximoAuthLabel)
-			return rc, false
+			unhashed = authUnusableNote("no password could be hashed")
+			log.Printf("proximo watcher: container %s: not routed: %s", rc.name, unhashed)
+			return rc, false, unhashed
 		}
 	}
-	return rc, ok
+	return rc, ok, ""
 }
 
 // logMiddlewareWarnings logs (watcher-side) each per-middleware validation
 // failure: an unusable auth entry, a blank CORS value, or an invalid header name.
-// Each leaves the container's routing and its other middlewares intact.
+// Each drops that one entry and leaves the other middlewares intact; a
+// proximo.auth left with no credential also withholds the route, which
+// buildRouted logs.
 func logMiddlewareWarnings(name string, info middlewareInfo) {
 	for _, why := range info.invalidAuth {
 		log.Printf("proximo watcher: container %s: ignoring invalid credential in %s, %s", name, proximoAuthLabel, why)
@@ -1652,7 +1669,8 @@ func resolveRoutes(routed []routedContainer) routeResolution {
 	var groups []*routedContainer
 	byKey := map[string]*routedContainer{}
 	for _, rc := range sorted {
-		if !rc.proximo || rc.path != "" {
+		// A route withheld down to its native claims has no host to balance.
+		if !rc.proximo || rc.path != "" || len(rc.hosts) == 0 {
 			g := rc
 			if rc.proximo {
 				g.servers = []string{rc.name}
@@ -1757,7 +1775,7 @@ func resolveRoutes(routed []routedContainer) routeResolution {
 			continue
 		}
 		if len(survivors[i]) == 0 {
-			continue // every host it asked for went to another claimant
+			continue // withheld, or every host it asked for went to another claimant
 		}
 		g.hosts = survivors[i]
 		kept = append(kept, *g)

@@ -71,7 +71,7 @@ const (
 	RowServed    RowKind = iota // the route answers on Host
 	RowObserved                 // a container proximo observes and does not route
 	RowCollision                // Host went to another claimant
-	RowFlagged                  // opted in and not served: starting, unhealthy, an unresolved port, the stack down
+	RowFlagged                  // opted in and not served: starting, unhealthy, an unresolved port, a proximo.auth with no usable credential, the stack down
 )
 
 // Kind classifies the row: a Note on a row that is neither observed nor a
@@ -155,12 +155,15 @@ func Routes(ctx context.Context, tld string, peer PeerNames) ([]Route, error) {
 	if err != nil {
 		return nil, err
 	}
-	return routesOf(ctx, cli.ContainerInspect, res.Items, tld, peer), nil
+	return routesOf(ctx, cli.ContainerInspect, res.Items, tld, peer, nil), nil
 }
 
 // routesOf is Routes over a container list the caller already holds — the
 // watcher's, which writes the same rows to the inventory every reconcile.
-func routesOf(ctx context.Context, inspect inspector, cs []container.Summary, tld string, peer PeerNames) []Route {
+// unhashed maps a container ID to why the watcher withheld it after classify:
+// no proximo.auth password could be hashed. Only the watcher hashes, so the
+// host CLI passes nil and cannot report it.
+func routesOf(ctx context.Context, inspect inspector, cs []container.Summary, tld string, peer PeerNames, unhashed map[string]string) []Route {
 	routes := dashboardRoutes(cs, tld)
 	var served []routedContainer
 	// Reasons a proximo.inspect label could not be honoured, keyed by container.
@@ -173,15 +176,22 @@ func routesOf(ctx context.Context, inspect inspector, cs []container.Summary, tl
 			continue
 		}
 		rc, ok, info := classify(ctx, inspect, c, tld)
-		if !ok && !info.portFailed && info.middleware.authWithheld == "" {
+		if why := unhashed[c.ID]; why != "" {
+			ok, info.middleware.authUnusable = false, why
+		}
+		gated := healthGateNote(c)
+		if !ok && gated == "" {
+			served = append(served, rc.nativeClaims())
+		}
+		if !ok && !info.portFailed && info.middleware.authUnusable == "" {
 			continue // not a host route (e.g. a native container with no Host rule)
 		}
-		if note := healthGateNote(c); note != "" {
+		if gated != "" {
 			// Health-gated and not yet healthy: the watcher withholds the route,
 			// so surface it as starting/unhealthy (recognized, opted in, not
 			// serving) instead of as a working URL or an absent container.
 			for _, host := range rc.bareHosts() {
-				routes = append(routes, Route{Container: rc.name, Host: host, Path: rc.path, Note: note})
+				routes = append(routes, Route{Container: rc.name, Host: host, Path: rc.path, Note: gated})
 			}
 			continue
 		}
@@ -190,11 +200,15 @@ func routesOf(ctx context.Context, inspect inspector, cs []container.Summary, tl
 			// proximo.auth with no usable credential, is surfaced with the same
 			// reason the watcher logs, so status explains why it is missing
 			// instead of hiding it.
-			note := info.middleware.authWithheld
+			note := info.middleware.authUnusable
 			if note == "" {
 				note = info.port.hint()
 			}
 			for _, host := range rc.bareHosts() {
+				note := note
+				if slices.Contains(rc.natives, host) {
+					note += "; Traefik still serves it through this container's own traefik.* rule"
+				}
 				routes = append(routes, Route{Container: rc.name, Host: host, Note: note})
 			}
 			continue

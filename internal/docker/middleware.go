@@ -84,10 +84,10 @@ func (m middlewareSet) active() []string {
 
 // middlewareInfo carries per-middleware validation diagnostics for the watcher
 // to log. `proximo status` ignores them (it stays quiet), mirroring classifyInfo
-// — except authWithheld, which it shows on the row.
+// — except authUnusable, which it shows on the row.
 type middlewareInfo struct {
 	invalidAuth    []string // why each unusable auth entry was skipped, by position: never its text, which may be a password
-	authWithheld   string   // proximo.auth present with no usable credential: the note saying why ("" otherwise). An HTTP route is then not served
+	authUnusable   string   // proximo.auth present with no usable credential: the note saying why ("" otherwise). An HTTP route is then not served
 	invalidHeaders []string // proximo.header.* names that failed validation (skipped)
 	emptyCors      bool     // proximo.cors present but blank/all-empty (skipped)
 }
@@ -97,7 +97,7 @@ type middlewareInfo struct {
 // an invalid header name, or a blank CORS value invalidates only that single
 // entry (recorded in middlewareInfo for the caller to warn), leaving the
 // container's routing and its other middlewares intact. The exception is a
-// proximo.auth left with no credential at all: authWithheld is set, and the
+// proximo.auth left with no credential at all: authUnusable is set, and the
 // caller must not serve the route.
 func parseMiddlewares(labels map[string]string) (middlewareSet, middlewareInfo) {
 	var m middlewareSet
@@ -110,12 +110,17 @@ func parseMiddlewares(labels map[string]string) (middlewareSet, middlewareInfo) 
 		if len(info.invalidAuth) > 0 {
 			why = strings.Join(info.invalidAuth, "; ")
 		}
-		info.authWithheld = fmt.Sprintf("not served — %s has no usable credential (%s)", proximoAuthLabel, why)
+		info.authUnusable = authUnusableNote(why)
 	}
 	m.cors, info.emptyCors = parseCors(labels)
 	m.headers, info.invalidHeaders = parseHeaders(labels)
 
 	return m, info
+}
+
+// authUnusableNote is the row and log text for a route withheld over proximo.auth.
+func authUnusableNote(why string) string {
+	return fmt.Sprintf("not served — %s has no usable credential (%s)", proximoAuthLabel, why)
 }
 
 // parseAuth splits a comma-separated `user:password` list into credentials.

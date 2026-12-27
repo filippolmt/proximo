@@ -267,7 +267,7 @@ func authPass(t *testing.T, w *Watcher, labels map[string]string) (router string
 		t.Fatal(err)
 	}
 	var rows []Route
-	for _, r := range routesOf(t.Context(), f.ContainerInspect, f.containers, "test", w.peer.Names()) {
+	for _, r := range routesOf(t.Context(), f.ContainerInspect, f.containers, "test", w.peer.Names(), nil) {
 		if r.Container == "app" {
 			rows = append(rows, r)
 		}
@@ -382,7 +382,20 @@ func TestReconcileWithholdsARouteWhoseHashingFails(t *testing.T) {
 	rand.Reader = failingReader{}
 
 	w := plainWatcher(t, nil)
+	w.inventoryDir = t.TempDir()
+	// The inventory, not routesOf: only the Watcher hashes, so only it knows.
+	inventory := func() string {
+		raw, err := os.ReadFile(filepath.Join(w.inventoryDir, InventoryFile))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(raw)
+	}
 	router, _, logs := authPass(t, w, authLabels("alice:s3cret"))
+	if inv := inventory(); !strings.Contains(inv, `"claimed": "app.test"`) || !strings.Contains(inv, `"warning": "not served — proximo.auth`) ||
+		strings.Contains(inv, `"bare": "app.test"`) || strings.Contains(inv, "s3cret") {
+		t.Errorf("want app.test flagged with the cause and no secret:\n%s", inv)
+	}
 	if router != "" {
 		t.Errorf("a route without its authentication was written:\n%s", router)
 	}
@@ -393,6 +406,9 @@ func TestReconcileWithholdsARouteWhoseHashingFails(t *testing.T) {
 	// A credential that needs no hashing is still enough to serve the route.
 	if router, _, _ = authPass(t, w, authLabels("alice:s3cret, bob:$2y$pre")); !strings.Contains(router, `"bob:$2y$pre"`) || strings.Contains(router, "alice") {
 		t.Errorf("want the route served to bob alone:\n%s", router)
+	}
+	if inv := inventory(); !strings.Contains(inv, `"bare": "app.test"`) || strings.Contains(inv, "warning") {
+		t.Errorf("want app.test served and no longer flagged:\n%s", inv)
 	}
 }
 
@@ -409,5 +425,59 @@ func TestReconcileTCPRouteIgnoresAnUnusableAuth(t *testing.T) {
 		if !strings.Contains(logs, "set on a TCP route but ignored") || strings.Contains(logs, "s3cret") {
 			t.Errorf("proximo.auth=%q: want an ignored warning and no secret:\n%s", auth, logs)
 		}
+	}
+}
+
+// TestWithheldRouteKeepsItsNativeClaims: Traefik's own provider serves a
+// container's traefik.* rule whether or not proximo withholds its route, so
+// status lists the host as served and another container claiming it withdraws.
+func TestWithheldRouteKeepsItsNativeClaims(t *testing.T) {
+	for name, tc := range map[string]struct {
+		label, value string
+		flagged      bool // an invalid proximo.path has no row of its own
+	}{
+		"blank auth":      {proximoAuthLabel, "", true},
+		"invalid auth":    {proximoAuthLabel, "s3cret", true},
+		"unresolved port": {proximoPortLabel, "nope", true},
+		"invalid path":    {proximoPathLabel, "nope", false},
+	} {
+		t.Run(name, func(t *testing.T) {
+			labels := map[string]string{
+				proximoHostsLabel: "app.test", proximoPortLabel: "8080",
+				enableLabel: "true", "traefik.http.routers.app.rule": "Host(`app.test`)",
+			}
+			labels[tc.label] = tc.value
+			f := newFakeDocker()
+			f.containers = []container.Summary{
+				{ID: "traefikcid", Names: []string{"/traefik"}, Labels: map[string]string{RoleLabel: traefikRole}},
+				{ID: "appcid1", Names: []string{"/app-1"}, Labels: labels},
+				{ID: "appcid2", Names: []string{"/app-2"}, Labels: labels}, // a replica, withheld alike
+				{ID: "othercid", Names: []string{"/other"}, Labels: map[string]string{proximoHostsLabel: "app.test", proximoPortLabel: "80"}},
+			}
+			w := plainWatcher(t, f)
+			w.inventoryDir = t.TempDir()
+			if err := w.reconcile(t.Context()); err != nil {
+				t.Fatalf("reconcile: %v", err)
+			}
+			if files, _ := filepath.Glob(filepath.Join(w.dynamicDir, routerFilePrefix+"*")); len(files) != 0 {
+				t.Errorf("routers written beside the native rule: %v", files)
+			}
+
+			rows := routesOf(t.Context(), f.ContainerInspect, f.containers, "test", PeerNames{}, nil)
+			has := func(name string, kind RowKind) bool {
+				return slices.ContainsFunc(rows, func(r Route) bool {
+					return r.Container == name && r.Host == "app.test" && r.Kind() == kind &&
+						(kind != RowFlagged || strings.Contains(r.Note, "traefik.* rule"))
+				})
+			}
+			for _, app := range []string{"app-1", "app-2"} {
+				if !has(app, RowServed) || has(app, RowFlagged) != tc.flagged {
+					t.Errorf("%s: want app.test served by its native rule, and flagged=%v naming it: %+v", app, tc.flagged, rows)
+				}
+			}
+			if !has("other", RowCollision) || has("other", RowServed) {
+				t.Errorf("other must withdraw from the native rule's host: %+v", rows)
+			}
+		})
 	}
 }
