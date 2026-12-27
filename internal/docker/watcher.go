@@ -700,7 +700,7 @@ func classify(ctx context.Context, inspect inspector, c container.Summary, tld s
 			// proximo.auth to guard a TCP service would otherwise be silently
 			// exposed — and drop them so they never leak into the route or its
 			// replica identity.
-			if !rc.mw.empty() {
+			if !rc.mw.empty() || info.middleware.authWithheld != "" {
 				info.tcpIgnoredHTTP = append(info.tcpIgnoredHTTP, "middlewares (auth/cors/headers)")
 			}
 			if strings.TrimSpace(c.Labels[proximoPathLabel]) != "" {
@@ -734,6 +734,10 @@ func classify(ctx context.Context, inspect inspector, c container.Summary, tld s
 		rc.inspect = isProximoInspect(c.Labels)
 		rc.share = isTruthyLabel(c.Labels, proximoShareLabel)
 
+		if info.middleware.authWithheld != "" {
+			return rc, false, info
+		}
+
 		port, ok, res := resolveBackendPort(ctx, inspect, c)
 		if !ok {
 			info.portFailed = true
@@ -746,8 +750,9 @@ func classify(ctx context.Context, inspect inspector, c container.Summary, tld s
 }
 
 // buildRouted is the watcher's thin wrapper over classify: it resolves ports
-// through the watcher's Docker client and logs the diagnostics classify returns.
-// ok=false means the container gets no route/cert (e.g. ambiguous port, or a
+// through the watcher's Docker client, logs the diagnostics classify returns and
+// hashes the basic-auth passwords. ok=false means the container gets no
+// route/cert (e.g. ambiguous port, no usable proximo.auth credential, or a
 // native container with no Host rule).
 func (w *Watcher) buildRouted(ctx context.Context, inspect inspector, c container.Summary) (routedContainer, bool) {
 	rc, ok, info := classify(ctx, inspect, c, w.tld)
@@ -776,15 +781,28 @@ func (w *Watcher) buildRouted(ctx context.Context, inspect inspector, c containe
 		log.Printf("proximo watcher: container %s: %s set on a TCP route but ignored — SNI routing has no HTTP layer; remove the label or drop %s if you need HTTP middlewares/path", rc.name, lbl, proximoTCPPortLabel)
 	}
 	logMiddlewareWarnings(rc.name, info.middleware)
+	if info.middleware.authWithheld != "" && !rc.isTCP() {
+		log.Printf("proximo watcher: container %s: not routed: %s", rc.name, info.middleware.authWithheld)
+	}
+	// Hashed here rather than when the router is written, so a route left with no
+	// credential is withheld from every step that follows: router, certificate,
+	// peer names, host claims.
+	if ok && len(rc.mw.auth) > 0 {
+		w.materializeAuth(&rc)
+		if len(rc.mw.auth) == 0 {
+			log.Printf("proximo watcher: container %s: not routed: no %s password could be hashed", rc.name, proximoAuthLabel)
+			return rc, false
+		}
+	}
 	return rc, ok
 }
 
 // logMiddlewareWarnings logs (watcher-side) each per-middleware validation
-// failure: a malformed auth pair, a blank CORS value, or an invalid header name.
+// failure: an unusable auth entry, a blank CORS value, or an invalid header name.
 // Each leaves the container's routing and its other middlewares intact.
 func logMiddlewareWarnings(name string, info middlewareInfo) {
-	for _, pair := range info.invalidAuth {
-		log.Printf("proximo watcher: container %s: ignoring invalid %s entry %q (want user:password); other routing unaffected", name, proximoAuthLabel, pair)
+	for _, why := range info.invalidAuth {
+		log.Printf("proximo watcher: container %s: ignoring invalid credential in %s, %s", name, proximoAuthLabel, why)
 	}
 	if info.emptyCors {
 		log.Printf("proximo watcher: container %s: ignoring blank %s (want true or an origin list); other routing unaffected", name, proximoCorsLabel)
@@ -879,7 +897,6 @@ func (w *Watcher) syncDynamic(routed []routedContainer) {
 			continue
 		}
 		active[rc.safe] = true
-		w.materializeAuth(&rc)
 		path := filepath.Join(w.dynamicDir, routerFilePrefix+rc.safe+".yml")
 		if rc.internal {
 			// The dashboard self-route lives under its own stable filename,
@@ -910,7 +927,8 @@ func (w *Watcher) syncDynamic(routed []routedContainer) {
 // bcrypt hash (the form Traefik's basicAuth consumes), passing through secrets
 // already in htpasswd hash form. Hashes are cached per plaintext so the emitted
 // router file is byte-stable across reconciles (see Watcher.authHashes). A
-// hashing failure drops that one credential with a warning, leaving the rest.
+// hashing failure drops that one credential with a warning, leaving the rest;
+// the caller withholds a route left with none.
 func (w *Watcher) materializeAuth(rc *routedContainer) {
 	kept := rc.mw.auth[:0]
 	for _, c := range rc.mw.auth {
@@ -923,7 +941,7 @@ func (w *Watcher) materializeAuth(rc *routedContainer) {
 		if !ok {
 			b, err := bcrypt.GenerateFromPassword([]byte(c.secret), bcrypt.DefaultCost)
 			if err != nil {
-				log.Printf("proximo watcher: container %s: hashing %s password for %q: %v; credential dropped", rc.name, proximoAuthLabel, c.user, err)
+				log.Printf("proximo watcher: container %s: hashing a %s password: %v; credential dropped", rc.name, proximoAuthLabel, err)
 				continue
 			}
 			h = string(b)

@@ -1,18 +1,25 @@
 package docker
 
 import (
+	"bytes"
 	"context"
+	"crypto/rand"
+	"errors"
+	"log"
+	"os"
+	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
 
+	"github.com/moby/moby/api/types/container"
 	"golang.org/x/crypto/bcrypt"
 )
 
 func TestParseAuth(t *testing.T) {
 	creds, invalid := parseAuth("alice:secret, bob:$2y$pre, broken, :nouser, user:")
-	if !slices.Equal(invalid, []string{"broken", ":nouser", "user:"}) {
-		t.Errorf("invalid = %v, want [broken :nouser user:]", invalid)
+	if want := []string{"entry 3: want user:password", "entry 4: want user:password", "entry 5: want user:password"}; !slices.Equal(invalid, want) {
+		t.Errorf("invalid = %v, want %v", invalid, want)
 	}
 	if len(creds) != 2 {
 		t.Fatalf("creds = %v, want 2 entries", creds)
@@ -202,22 +209,22 @@ func TestClassifyMiddlewares(t *testing.T) {
 	c := makeSummary(map[string]string{
 		proximoHostsLabel:             "app.test",
 		proximoPortLabel:              "8080",
-		proximoAuthLabel:              "broken", // invalid: no colon
-		proximoCorsLabel:              "true",   // valid
-		proximoHeaderPrefix + "X-Env": "dev",    // valid
+		proximoAuthLabel:              "alice:secret, broken", // one valid, one without a colon
+		proximoCorsLabel:              "true",                 // valid
+		proximoHeaderPrefix + "X-Env": "dev",                  // valid
 	})
 	rc, ok, info := classify(context.Background(), failInspect(t), c, "test")
 	if !ok {
 		t.Fatal("container with one invalid middleware should still route")
 	}
-	if len(rc.mw.auth) != 0 {
-		t.Errorf("invalid auth should yield no credential, got %v", rc.mw.auth)
+	if len(rc.mw.auth) != 1 {
+		t.Errorf("the valid credential should survive the invalid one, got %v", rc.mw.auth)
 	}
 	if rc.mw.cors == nil || len(rc.mw.headers) != 1 {
 		t.Errorf("valid cors/header middlewares should survive an invalid auth: %+v", rc.mw)
 	}
-	if !slices.Equal(info.middleware.invalidAuth, []string{"broken"}) {
-		t.Errorf("invalidAuth = %v, want [broken]", info.middleware.invalidAuth)
+	if !slices.Equal(info.middleware.invalidAuth, []string{"entry 2: want user:password"}) {
+		t.Errorf("invalidAuth = %v, want entry 2", info.middleware.invalidAuth)
 	}
 }
 
@@ -232,5 +239,175 @@ func TestNativeRouteHasNoProximoMiddlewares(t *testing.T) {
 	rc, ok, _ := classify(context.Background(), failInspect(t), c, "test")
 	if !ok || rc.proximo || !rc.mw.empty() {
 		t.Errorf("native route should carry no proximo middlewares: proximo=%v mw=%+v", rc.proximo, rc.mw)
+	}
+}
+
+// authPass is one reconcile over a single container carrying labels: the router
+// file written for it ("" when it has none), its status row and the log.
+func authPass(t *testing.T, w *Watcher, labels map[string]string) (router string, row Route, logs string) {
+	t.Helper()
+	f := newFakeDocker()
+	f.containers = []container.Summary{
+		{ID: "traefikcid", Names: []string{"/traefik"}, Labels: map[string]string{RoleLabel: traefikRole}},
+		{ID: "appcid", Names: []string{"/app"}, Labels: labels},
+	}
+	w.cli = f
+	if w.authHashes == nil {
+		w.authHashes = map[string]string{}
+	}
+	var buf bytes.Buffer
+	old := log.Writer()
+	log.SetOutput(&buf)
+	defer log.SetOutput(old)
+	if err := w.reconcile(t.Context()); err != nil {
+		t.Fatalf("reconcile: %v", err)
+	}
+	raw, err := os.ReadFile(filepath.Join(w.dynamicDir, routerFilePrefix+"app.yml"))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	var rows []Route
+	for _, r := range routesOf(t.Context(), f.ContainerInspect, f.containers, "test", w.peer.Names()) {
+		if r.Container == "app" {
+			rows = append(rows, r)
+		}
+	}
+	if len(rows) != 1 {
+		t.Fatalf("status rows for app = %+v, want one", rows)
+	}
+	return string(raw), rows[0], buf.String()
+}
+
+func authLabels(auth string) map[string]string {
+	return map[string]string{proximoHostsLabel: "app.test", proximoPortLabel: "8080", proximoAuthLabel: auth}
+}
+
+// TestReconcileWithholdsARouteWithNoUsableCredential: a route that asks for
+// authentication is never served without it. The Watcher withdraws the router
+// it had written, on the local and the peer names alike, and status flags the
+// row with the cause and never the secret.
+func TestReconcileWithholdsARouteWithNoUsableCredential(t *testing.T) {
+	long := strings.Repeat("hunter2", 11) // 77 bytes
+	for name, tc := range map[string]struct {
+		auth, cause string
+		secrets     []string
+	}{
+		"over-long":          {"alice:" + long, "entry 1: password over 72 bytes", []string{"hunter2"}},
+		"over-long in bytes": {"alice:" + strings.Repeat("é", 37), "entry 1: password over 72 bytes", []string{"é"}},
+		"malformed":          {"s3cret, :s3cret", "entry 2: want user:password", []string{"s3cret"}},
+		"no password":        {"alice:", "entry 1: want user:password", nil},
+		"blank":              {"  ", "the label is blank", nil},
+		"empty":              {"", "the label is blank", nil},
+		"only separators":    {" , ", "the label is blank", nil},
+	} {
+		for _, shared := range []bool{false, true} {
+			t.Run(name+map[bool]string{true: " shared"}[shared], func(t *testing.T) {
+				w := plainWatcher(t, nil)
+				good, bad := authLabels("alice:ok"), authLabels(tc.auth)
+				if shared {
+					w, _ = peerWatcher(t)
+					good[proximoShareLabel], bad[proximoShareLabel] = "true", "true"
+				}
+
+				router, row, _ := authPass(t, w, good)
+				if router == "" || row.Kind() != RowServed || shared != strings.Contains(router, "app.studio-01.mesh.internal") {
+					t.Fatalf("precondition: want a served route, on its peer name only when shared; row %+v\n%s", row, router)
+				}
+
+				router, row, logs := authPass(t, w, bad)
+				if router != "" {
+					t.Errorf("a route without its authentication was written:\n%s", router)
+				}
+				if certs, _ := filepath.Glob(filepath.Join(w.dynamicDir, "certs", "app*")); len(certs) != 0 {
+					t.Errorf("certificates kept for a withheld route: %v", certs)
+				}
+				if row.Kind() != RowFlagged || row.Host != "app.test" || row.URL != "" || row.Peer != "" {
+					t.Errorf("row = %+v, want app.test flagged and served on no name", row)
+				}
+				for what, text := range map[string]string{"note": row.Note, "log": logs} {
+					if !strings.Contains(text, proximoAuthLabel) || !strings.Contains(text, tc.cause) {
+						t.Errorf("%s does not name the cause %q: %s", what, tc.cause, text)
+					}
+					for _, s := range tc.secrets {
+						if strings.Contains(text, s) {
+							t.Errorf("%s prints the secret: %s", what, text)
+						}
+					}
+				}
+			})
+		}
+	}
+}
+
+// TestReconcileKeepsTheUsableCredentials: a bad credential among good ones is
+// dropped with a warning and the route is served to the rest. A pre-hashed
+// secret is not a bcrypt input, so the 72-byte limit does not apply to it.
+func TestReconcileKeepsTheUsableCredentials(t *testing.T) {
+	atLimit, over := strings.Repeat("a", 72), strings.Repeat("hunter2", 11)
+	preHashed := "$2y$" + strings.Repeat("h", 80)
+
+	w := plainWatcher(t, nil)
+	router, row, logs := authPass(t, w, authLabels("alice:"+atLimit+", bob:"+over+", s3cret, carol:"+preHashed))
+	if row.Kind() != RowServed || !slices.Equal(row.Middlewares, []string{"auth"}) {
+		t.Errorf("row = %+v, want served with auth", row)
+	}
+	for _, want := range []string{"- proximo-app-auth", `"alice:$2a$`, `"carol:` + preHashed + `"`} {
+		if !strings.Contains(router, want) {
+			t.Errorf("router misses %q:\n%s", want, router)
+		}
+	}
+	if strings.Contains(router, "bob") {
+		t.Errorf("the over-long credential was kept:\n%s", router)
+	}
+	for _, want := range []string{"entry 2: password over 72 bytes", "entry 3: want user:password"} {
+		if !strings.Contains(logs, want) {
+			t.Errorf("log misses %q:\n%s", want, logs)
+		}
+	}
+	if strings.Contains(logs, "hunter2") || strings.Contains(logs, "s3cret") {
+		t.Errorf("log prints a secret:\n%s", logs)
+	}
+}
+
+type failingReader struct{}
+
+func (failingReader) Read([]byte) (int, error) { return 0, errors.New("no entropy") }
+
+// TestReconcileWithholdsARouteWhoseHashingFails: bcrypt salts from rand.Reader,
+// so an entropy failure stands in for any hashing error the label's own
+// validation cannot foresee.
+func TestReconcileWithholdsARouteWhoseHashingFails(t *testing.T) {
+	old := rand.Reader
+	t.Cleanup(func() { rand.Reader = old })
+	rand.Reader = failingReader{}
+
+	w := plainWatcher(t, nil)
+	router, _, logs := authPass(t, w, authLabels("alice:s3cret"))
+	if router != "" {
+		t.Errorf("a route without its authentication was written:\n%s", router)
+	}
+	if !strings.Contains(logs, "not routed") || strings.Contains(logs, "s3cret") {
+		t.Errorf("log must say the route is withheld and print no secret:\n%s", logs)
+	}
+
+	// A credential that needs no hashing is still enough to serve the route.
+	if router, _, _ = authPass(t, w, authLabels("alice:s3cret, bob:$2y$pre")); !strings.Contains(router, `"bob:$2y$pre"`) || strings.Contains(router, "alice") {
+		t.Errorf("want the route served to bob alone:\n%s", router)
+	}
+}
+
+// TestReconcileTCPRouteIgnoresAnUnusableAuth: SNI routing has no HTTP layer, so
+// the label is ignored with a warning whatever it holds.
+func TestReconcileTCPRouteIgnoresAnUnusableAuth(t *testing.T) {
+	for _, auth := range []string{"alice:ok", "s3cret", ""} {
+		router, row, logs := authPass(t, plainWatcher(t, nil), map[string]string{
+			proximoHostsLabel: "app.test", proximoTCPPortLabel: "5432", proximoAuthLabel: auth,
+		})
+		if !strings.Contains(router, "HostSNI(`app.test`)") || row.Kind() != RowServed {
+			t.Errorf("proximo.auth=%q: want the TCP route served, row %+v\n%s", auth, row, router)
+		}
+		if !strings.Contains(logs, "set on a TCP route but ignored") || strings.Contains(logs, "s3cret") {
+			t.Errorf("proximo.auth=%q: want an ignored warning and no secret:\n%s", auth, logs)
+		}
 	}
 }

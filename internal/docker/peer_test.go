@@ -128,6 +128,7 @@ func peerWatcher(t *testing.T) (*Watcher, *x509.Certificate) {
 	if err := copyPeer(caDir, certDir, cfg); err != nil {
 		t.Fatal(err)
 	}
+	w.caDir = caDir // reconcile reloads the material from here
 	w.peer = loadPeerMaterial(caDir)
 	if w.peer == nil {
 		t.Fatal("no peer material loaded")

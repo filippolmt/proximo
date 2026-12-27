@@ -17,7 +17,7 @@ keep working for advanced cases.
 | `proximo.path` | no | — | Path **prefix** (must start with `/`) scoping the routes, so several containers can share one host on distinct prefixes. Invalid values skip the container. |
 | `proximo.path.strip` | no | `false` | Strip the matched prefix before the backend (so `/api/users` arrives as `/users`). Truthy: `true`/`1`/`yes`. |
 | `proximo.health` | no | `true` | Gate routing on the container's Docker healthcheck: a container that declares one is routed only while `healthy`. Set to `false`/`0`/`no` to route as soon as it is running. No effect on containers without a healthcheck. |
-| `proximo.auth` | no | — | Require HTTP basic auth. Comma-separated `user:password` pairs; plaintext passwords are hashed on disk. A pair missing `:` is skipped with a warning. |
+| `proximo.auth` | no | — | Require HTTP basic auth. Comma-separated `user:password` pairs; plaintext passwords are hashed on disk and at most 72 bytes long. An invalid pair is skipped with a warning; with no valid pair left, a blank label included, the route is **not served**. HTTP-only; ignored with a warning on TCP routes. |
 | `proximo.cors` | no | — | Add CORS response headers. `true` for permissive CORS, or a comma-separated allowed-origin list. A blank value is skipped with a warning. |
 | `proximo.header.<Name>` | no | — | Add a custom response header `<Name>: <value>`. Repeatable; an invalid header name is skipped with a warning. |
 | `proximo.inspect` | no | `false` | Serve the container's HTTP routes through the Inspection hop, which injects a reporting agent into HTML responses and records what the browser reports. Truthy: `true`/`1`/`yes`. HTTP-only; ignored on TCP routes and on replica sets. See [Inspection](observability.md#inspection--what-the-browser-saw). |
@@ -285,7 +285,8 @@ dev container without hand-writing `traefik.*` middleware blocks. They are opt-i
 and compose: a router can carry all three, applied in the fixed order
 **auth → CORS → custom headers**. Each validates independently — a malformed
 value invalidates only *that* middleware (skipped with a warning), leaving the
-container's routing and its other middlewares intact.
+container's routing and its other middlewares intact. The one exception is a
+`proximo.auth` with no usable credential, which withholds the route.
 
 ```yaml
 services:
@@ -304,6 +305,24 @@ valid credentials get `401`; valid ones are forwarded. Plaintext passwords are
 stores a cleartext secret. A value already in htpasswd hash form (`$2y$`/`$2a$`/
 `$2b$`/`$apr1$`/`$1$` prefix) is passed through unchanged — use it to keep the
 plaintext out of your compose file entirely.
+
+A pair is **invalid** when it lacks the `:`, the user or the password, or when a
+plaintext password is longer than 72 bytes, bcrypt's limit (a pre-hashed value has
+no such limit). An invalid pair among valid ones is dropped with a watcher
+warning, and the other users still get in.
+
+**A route that asks for authentication is never served without it.** When no pair
+is usable — all of them invalid, or the label blank, as an unset Compose variable
+leaves it — the route is withheld on every host, its
+[peer names](#proximoshare--share-a-route-with-colleagues) included, and
+`proximo status` flags it with the cause. The offending entry is named by its
+position, never by its text:
+
+```
+⚠ not served — proximo.auth has no usable credential (entry 1: password over 72 bytes)
+```
+
+To serve the route without authentication, remove the label.
 
 > **Security note.** The password you put in the label is visible in
 > `docker inspect` (Docker stores labels verbatim). proximo hashes it *on disk*

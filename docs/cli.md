@@ -276,6 +276,10 @@ CONTAINER  URL
 multi      ⚠ set proximo.port (exposes 2 TCP ports)
 ```
 
+So is a route whose [`proximo.auth`](routing.md#proximo-middlewares--auth-cors-custom-headers)
+holds no usable credential: it is withheld rather than served open, and the row
+says why without printing the label's value.
+
 A container that carries
 [`proximo.transcript`](routing.md#the-proximo-labels) and no host is in the
 inventory too, marked as having no route. It is not a warning — nothing is wrong
@@ -397,7 +401,8 @@ so such a tool reads the names here rather than from labels.
   [Collision](troubleshooting.md#a-host-collision-is-reported) carries the host
   under `collision`, with the claimant that kept it, and keeps `qualified` when
   it still answers there — an entry with neither is a container that lost every
-  host it declared. A flagged row (starting, unhealthy, an ambiguous port)
+  host it declared. A flagged row (starting, unhealthy, an ambiguous port,
+  no usable `proximo.auth` credential)
   carries the host as `claimed` with its `warning`; an observed container
   carries only its `note`.
 - `scheme` is `https` or `tcp` (an [SNI route](routing.md#proximotcpport--route-tcp-services-by-name-sni)),

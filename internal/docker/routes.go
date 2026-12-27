@@ -173,7 +173,7 @@ func routesOf(ctx context.Context, inspect inspector, cs []container.Summary, tl
 			continue
 		}
 		rc, ok, info := classify(ctx, inspect, c, tld)
-		if !ok && !info.portFailed {
+		if !ok && !info.portFailed && info.middleware.authWithheld == "" {
 			continue // not a host route (e.g. a native container with no Host rule)
 		}
 		if note := healthGateNote(c); note != "" {
@@ -186,11 +186,16 @@ func routesOf(ctx context.Context, inspect inspector, cs []container.Summary, tl
 			continue
 		}
 		if !ok {
-			// A proximo route the watcher skips for an unresolved port is
-			// surfaced with the same reason the watcher logs, so status explains
-			// why it is missing instead of hiding it.
+			// A proximo route the watcher skips, for an unresolved port or for a
+			// proximo.auth with no usable credential, is surfaced with the same
+			// reason the watcher logs, so status explains why it is missing
+			// instead of hiding it.
+			note := info.middleware.authWithheld
+			if note == "" {
+				note = info.port.hint()
+			}
 			for _, host := range rc.bareHosts() {
-				routes = append(routes, Route{Container: rc.name, Host: host, Note: info.port.hint()})
+				routes = append(routes, Route{Container: rc.name, Host: host, Note: note})
 			}
 			continue
 		}
