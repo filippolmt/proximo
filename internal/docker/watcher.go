@@ -154,7 +154,7 @@ type routedContainer struct {
 	path        string            // proximo.path prefix scoping the routes ("" = match all paths)
 	strip       bool              // true when proximo.path.strip removes the prefix before the backend
 	internal    bool              // routed to a Traefik internal service (api@internal): no backend port is resolved
-	priority    int               // the dashboard's router priority, when a deny router names its host; 0 leaves Traefik's default
+	priority    int               // the dashboard's router priority, when a deny router can match its host, named or not; 0 leaves Traefik's default
 	inspect     bool              // true when proximo.inspect routes this container through the Inspection hop
 	mw          middlewareSet     // curated proximo middlewares (auth/cors/headers) attached to the router
 	tcpPorts    []int             // TCP backend ports (proximo.tcp.port/.ports); non-empty makes the container TCP-routed instead of HTTP

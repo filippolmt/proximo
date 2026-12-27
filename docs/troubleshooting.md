@@ -299,9 +299,12 @@ stack's dashboard. Give the container another `proximo.hosts`.
   reason, which its own row for the same host gives: an unresolved port, an
   unusable `proximo.auth` or an invalid `proximo.path`. Both need fixing.
 - `traefik.test is reserved for the Traefik dashboard, and a traefik.* rule on
-  this container also matches it: proximo cannot withhold that rule` — Traefik
-  serves the rule by itself, so it can answer instead of the dashboard. Give the
-  rule another host.
+  this container also matches it: proximo cannot withhold that rule` — a native
+  HTTP rule. Traefik serves it by itself, so it can answer instead of the
+  dashboard. Give the rule another host.
+- `traefik.test is reserved for the Traefik dashboard, which answers there: the
+  traefik.tcp.* rule on this container never does` — a native TCP rule, which
+  Traefik does not reach on a host an HTTP route has. Give the rule another host.
 - `traefik.test is reserved for the Traefik dashboard; the traefik.* rule on this
   container is blocked, because proximo.auth does not apply to it` — the rule is
   [refused with a `403`](routing.md#proximoauth-blocks-the-containers-native-rules),
@@ -313,7 +316,7 @@ one of the two claims was its own:
 - `qualified host api.shop.test withdrawn: <name> serves it` — someone declared
   by hand the name proximo would have generated. The hand-written declaration wins.
 - `api.test is matched by a traefik.* rule on <name>; proximo withdrew its
-  router` — a native Traefik label already routes that host, whether on that
+  router` — [a rule proximo reads](routing.md#which-native-rules-proximo-reads): a native Traefik label already routes that host, whether on that
   container or on another. The host stays served, and `status` lists it under
   the container carrying the rule, unless that container carries `proximo.auth`:
   the rule is then [blocked](routing.md#proximoauth-blocks-the-containers-native-rules).

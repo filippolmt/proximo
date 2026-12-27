@@ -200,7 +200,10 @@ never collects either file. The watcher learns the TLD from the `PROXIMO_TLD`
 environment variable the compose file passes it (same as the `dns` service),
 falling back to the default TLD. `traefik.<tld>` is reserved for the
 stack: the route plan gives it to the self-route before containers compete for
-hosts, and reports every claim on it as a Collision.
+hosts, and reports a claim on it as a Collision, even from a container withheld
+for a reason of its own. Two are not reported: that of a container still starting
+or unhealthy, whose row gives its health alone, and that of a native rule which
+matches the host without [naming it](routing.md#which-native-rules-proximo-reads).
 
 See [Routing](routing.md) for the label contract that drives all of this.
 

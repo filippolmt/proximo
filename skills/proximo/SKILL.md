@@ -127,9 +127,10 @@ bridge shim, and `config` stays on the host. There the TLD is the one of the
 **Ask on the qualified host.** Every route answers on two names, and only the
 qualified one stays put: a Collision can move the bare host to another
 container. `traefik.<tld>` is reserved for the stack's dashboard: a container
-claiming it through `proximo.hosts` never gets it, a native `traefik.*` rule
-naming it can still answer there, and `proximo status` reports both as a
-Collision. Put the
+claiming it through `proximo.hosts` never gets it, a native `traefik.http.*` rule
+naming it can still answer there, a native `traefik.tcp.*` one never does, and
+`proximo status` reports all three as a Collision. A container withheld for
+another reason has a second row for that host with the reason: fix both. Put the
 qualified host in `--host` and in `curl`, and read it from
 `proximo status --json` (`qualified`) rather than out of the table. A route
 without `qualified` (the stack's own `traefik.<tld>`, a container outside a

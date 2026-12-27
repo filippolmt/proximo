@@ -86,7 +86,9 @@ With the stack up, Traefik's own **dashboard** is always served at
 published port, no credentials), trusted by the local CA like every other
 proximo host. `traefik.<tld>` is
 [**reserved**](routing.md#proximohosts--opt-in-and-pick-the-hosts) for the stack:
-a container that claims it does not get it, and `status` reports a Collision.
+a container that claims it in `proximo.hosts` does not get it, a native
+`traefik.http.*` rule naming it can still answer there, and `status` reports both
+as a Collision.
 
 `up` shares the convergence path with [`update`](#proximo-update), so it also
 applies any pending update — pulling the stack image pinned to the installed CLI
@@ -325,7 +327,7 @@ CONTAINER   URL
 shop-api-1  ⚠ not served — the stack's Traefik is not running
 ```
 
-A host a `traefik.*` rule on a proximo container matches is listed as served by
+A host a `traefik.http.*` rule on a proximo container names is listed as served by
 that container, with no qualified host: Traefik's own provider answers it, and
 proximo withdrew its router there, unless the container carries `proximo.auth`,
 which blocks the rule (see

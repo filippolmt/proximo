@@ -134,12 +134,13 @@ labels:
 > `proximo.path` and as a TCP route too: `proximo status` reports a
 > [Collision](troubleshooting.md#a-host-collision-is-reported), and the
 > container keeps its other hosts, `traefik.<project>.<tld>` included. A
-> [native `traefik.*` rule](#native-traefik-labels-backward-compatible) naming it
+> [native HTTP rule](#native-traefik-labels-backward-compatible) naming it
 > is reported the same way but not withheld, because Traefik serves it without
-> proximo: it can still answer in the dashboard's place until you move it.
-> A native rule that matches the host without naming it, such as a `HostRegexp`
-> or a bare `PathPrefix`, is not reported: proximo reads only the hosts a rule
-> names.
+> proximo: it can still answer in the dashboard's place until you move it. A
+> native TCP rule naming it is reported because it never answers there: the
+> dashboard does. A native rule that matches the host without naming it, such as
+> a `HostRegexp` or a bare `PathPrefix`, is not reported: see
+> [which native rules proximo reads](#which-native-rules-proximo-reads).
 
 > **Collisions are reported, not resolved.** When two containers claim one bare
 > host other than the reserved one, one of them serves it and the other is listed in `proximo status` with
@@ -590,7 +591,7 @@ the certificate covers — HTTPS is trusted with no browser warning. See
 Existing setups using native `traefik.*` labels keep working unchanged — the
 Docker provider stays enabled. A container is still routed when it sets
 `traefik.enable=true` and a `Host(...)` router rule, and the watcher issues its
-certificate the same way.
+certificate the same way ([which rules it reads](#which-native-rules-proximo-reads)).
 
 ```yaml
 labels:
@@ -615,12 +616,39 @@ freely.
 > (see [a host collision is reported](troubleshooting.md#a-host-collision-is-reported)).
 > Use one scheme per host.
 
+### Which native rules proximo reads
+
+Traefik serves a native rule whether or not proximo understands it. What proximo
+reads is the hosts the rule names: each gets a certificate and a row in
+`proximo status`, and no proximo route is put on it. It reads them the way the
+stack's Traefik does.
+
+| Read | Not read, because Traefik does not serve it |
+| --- | --- |
+| `traefik.enable` set to `true`, `1` or `t` | `yes`, or mixed case such as `tRue` |
+| `traefik.HTTP.Routers.web.Rule`: a key in any case after `traefik.` | `Traefik.enable`, `Traefik.http…`: Traefik then skips the container |
+| ``Host(`web.test`)``, `Host("web.test")`, with spaces around the parentheses | `Host('web.test')` |
+| `Host`, `host`, `HOST` | `hOST` |
+| ``Host(`a.test`, `b.test`)`` with `ruleSyntax=v2`, `HostHeader` included | the same without `ruleSyntax=v2` |
+
+Host names compare in any case, with or without a trailing dot. Not read although
+Traefik serves them:
+
+- a rule that names no host (`HostRegexp`, a bare `PathPrefix`), and the rule
+  Traefik makes for a container that states none;
+- the hosts of a TCP rule (`HostSNI`, in the same spellings), except the
+  [reserved host](#proximohosts--opt-in-and-pick-the-hosts).
+
+They get no certificate, no row and no Collision, unless
+[`proximo.auth` blocks the rule](#proximoauth-blocks-the-containers-native-rules).
+
 ### proximo.auth blocks the container's native rules
 
 Traefik serves a native rule by itself, and proximo cannot put `proximo.auth` in
 front of it. So on a container that carries the label, whatever its value, every
 native HTTP rule answers `403` on both entrypoints. That includes the default
-rule Traefik gives a container with `traefik.enable=true` and no router rule.
+rule Traefik gives a container with `traefik.enable=true` and no router rule, and
+a rule in a spelling Traefik does not serve.
 Native TCP and UDP routers are untouched, and a `proximo.hosts` route on another
 host of the same container is served as usual. `proximo status` flags the rule:
 

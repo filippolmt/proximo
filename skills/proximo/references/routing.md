@@ -56,7 +56,10 @@ lists the claimants and which of them serves the contested bare host. A collisio
 costs a bare host, not a service — every claimant stays reachable at its own
 qualified host, and every other host it declared is untouched. The exception is
 `traefik.<tld>`, reserved for the stack's dashboard: proximo always refuses a
-`proximo.hosts` claim on it, and the container needs another host.
+`proximo.hosts` claim on it. The container stays reachable at its qualified host
+when it has one, and at its other hosts; otherwise it needs another host. A native
+`traefik.http.*` rule naming it can still answer there, because Traefik serves it
+without proximo: move that rule to another host.
 
 So the fix is a choice, and it is the developer's: stop one claimant, or rename
 its host. Meanwhile, use the qualified host.
