@@ -138,7 +138,18 @@ warning and no public ACME round-trip.
 
 The watcher (`internal/docker/watcher.go`) runs a reconcile loop — once at
 start, then on Docker events (except the `exec_*` a healthcheck probe emits,
-which change no routing), with a 30s safety resync. Each reconcile:
+which change no routing), with a 30s safety resync.
+
+Which routes exist, and why one is not served, is decided once, in the **route
+plan** (`internal/docker/plan.go`): running containers in; routes to publish,
+status rows, networks to join and warnings out. Building a plan inspects each
+container at most once and changes nothing. The watcher applies it and logs its
+warnings; `proximo status` builds the same plan and prints its rows. One reason
+is known only while applying: when none of a route's `proximo.auth` passwords
+can be hashed, the watcher asks the plan to withhold the route before it writes
+anything, and `proximo status` on the host cannot report it.
+
+Each reconcile:
 
 1. **Finds Traefik** (the container labeled `proximo.role=traefik`).
 2. **Selects routed containers** — opted in via `proximo.hosts` (and not
@@ -329,7 +340,7 @@ With `proximo.redirect` it gets the same redirect on `web`.
 | `internal/config/` | Persisted config (TLD, the peer-sharing values and their validation), per-user paths. |
 | `internal/dns/` | The wildcard DNS server + host-resolver wiring. |
 | `internal/tls/` | Local CA, leaf issuance, system + NSS trust; the team root as a second anchor, the machine key, its CSR and its intermediate (`intermediate.go`, `peer.go`). |
-| `internal/docker/` | Embedded stack (`assets/`), `compose` driver, the watcher, what a container's labels declare (`labels.go`), the native rules Traefik serves for a container and their blocking (`native.go`), the Incident store and its loopback read API. |
+| `internal/docker/` | Embedded stack (`assets/`), `compose` driver, the watcher, the route plan it shares with `proximo status` (`plan.go`), what a container's labels declare (`labels.go`), the native rules Traefik serves for a container and their blocking (`native.go`), the Incident store and its loopback read API. |
 | `internal/observability/` | Opt-in observability: generated hub secret + env files, Beszel hub-client bootstrap. |
 | `internal/platform/` | OS / package-manager detection, privileged host ops. |
 | `internal/checks/` | The Check registry, the Report, and the host readings behind them (`proximo doctor`, and the pre-install subset `install`/`up` gate on). |

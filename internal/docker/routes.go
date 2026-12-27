@@ -8,7 +8,6 @@ import (
 	"os"
 	"regexp"
 	"slices"
-	"sort"
 	"strconv"
 	"strings"
 
@@ -133,17 +132,11 @@ func (r Route) Display() string {
 	return s
 }
 
-// Routes lists the effective routing state `proximo status` reports. It uses the
-// same classifier (classify) the watcher uses to generate routers and
-// certificates, so the two cannot disagree about which hosts are served. A
-// proximo container whose backend port is ambiguous/unresolved (the watcher skips
-// it) is flagged with a Note rather than listed as a working route. The
-// classifyInfo diagnostics are ignored here so status stays quiet — no watcher
-// warnings. tld names the Traefik dashboard self-route host (traefik.<tld>),
-// which the watcher injects outside container classification and is therefore
-// surfaced here the same way: present whenever the stack's Traefik is running.
-// peer is this machine's peer names when its shared routes are served on them,
-// and the zero value otherwise.
+// Routes lists the effective routing state `proximo status` reports: the rows of
+// the plan the watcher applies (planRoutes), without its warnings — status stays
+// quiet. Only the watcher hashes passwords, so a route withheld for a failed
+// hash is not flagged here. peer is this machine's peer names when its shared
+// routes are served on them, and the zero value otherwise.
 func Routes(ctx context.Context, tld string, peer PeerNames) ([]Route, error) {
 	cli, err := newClient()
 	if err != nil {
@@ -155,100 +148,7 @@ func Routes(ctx context.Context, tld string, peer PeerNames) ([]Route, error) {
 	if err != nil {
 		return nil, err
 	}
-	return routesOf(ctx, cli.ContainerInspect, res.Items, tld, peer, nil), nil
-}
-
-// routesOf is Routes over a container list the caller already holds — the
-// watcher's, which writes the same rows to the inventory every reconcile.
-// unhashed maps a container ID to why the watcher withheld it after classify:
-// no proximo.auth password could be hashed. Only the watcher hashes, so the
-// host CLI passes nil and cannot report it.
-func routesOf(ctx context.Context, inspect inspector, cs []container.Summary, tld string, peer PeerNames, unhashed map[string]string) []Route {
-	routes := dashboardRoutes(cs, tld)
-	var served []routedContainer
-	// Reasons a proximo.inspect label could not be honoured, keyed by container.
-	// A refusal must reach `proximo status`: one that lives only in the watcher's
-	// log is indistinguishable, from here, from Inspection simply not working.
-	refused := map[string]string{}
-	shareTCP := map[string]bool{}
-	for _, c := range cs {
-		if !isRouted(c) {
-			continue
-		}
-		rc, ok, info := classify(ctx, inspect, c, tld)
-		if why := unhashed[c.ID]; why != "" {
-			ok, info.middleware.authUnusable = false, why
-		}
-		gated := healthGateNote(c)
-		if !ok && gated == "" {
-			served = append(served, rc.nativeClaims())
-		}
-		if !ok && !info.portFailed && info.middleware.authUnusable == "" {
-			continue // not a host route (e.g. a native container with no Host rule)
-		}
-		if gated != "" {
-			// Health-gated and not yet healthy: the watcher withholds the route,
-			// so surface it as starting/unhealthy (recognized, opted in, not
-			// serving) instead of as a working URL or an absent container.
-			for _, host := range rc.bareHosts() {
-				routes = append(routes, Route{Container: rc.name, Host: host, Path: rc.path, Note: gated})
-			}
-			continue
-		}
-		if !ok {
-			// A proximo route the watcher skips, for an unresolved port or for a
-			// proximo.auth with no usable credential, is surfaced with the same
-			// reason the watcher logs, so status explains why it is missing
-			// instead of hiding it.
-			note := info.middleware.authUnusable
-			if note == "" {
-				note = info.port.hint()
-			}
-			for _, host := range rc.bareHosts() {
-				note := note
-				if slices.Contains(rc.natives, host) {
-					note += "; Traefik still serves it through this container's own traefik.* rule"
-				}
-				routes = append(routes, Route{Container: rc.name, Host: host, Note: note})
-			}
-			continue
-		}
-		if slices.Contains(info.tcpIgnoredHTTP, proximoInspectLabel) {
-			refused[rc.name] = "inspection off: a TCP route has no response body to inject into"
-		}
-		if slices.Contains(info.tcpIgnoredHTTP, proximoShareLabel) {
-			shareTCP[rc.name] = true
-		}
-		served = append(served, rc)
-	}
-	served = append(served, deniedNatives(cs)...)
-	// Apply the same host-by-host resolution the watcher uses, so status lists
-	// exactly what is served — and, unlike before, what is not.
-	routes = append(routes, observedRoutes(cs)...)
-	resolved := resolveRoutes(served)
-	for _, name := range resolved.inspectDropped {
-		refused[name] = "inspection off: route balances across replicas"
-	}
-	routes = append(routes, servedRoutes(resolved, refused, shareTCP, tld, peer)...)
-	sort.Slice(routes, func(i, j int) bool {
-		// A row with no host is a container that is observed and not routed. It
-		// sorts last: the table is a listing of names proximo answers for, and
-		// these are the ones it does not.
-		if (routes[i].Host == "") != (routes[j].Host == "") {
-			return routes[j].Host == ""
-		}
-		if routes[i].Host != routes[j].Host {
-			return routes[i].Host < routes[j].Host
-		}
-		if routes[i].Path != routes[j].Path {
-			return routes[i].Path < routes[j].Path
-		}
-		return routes[i].Container < routes[j].Container
-	})
-	if id, _ := findStackContainer(cs, traefikRole); id == "" {
-		return markStackDown(routes)
-	}
-	return routes
+	return planRoutes(ctx, cli.ContainerInspect, res.Items, tld, peer).rows, nil
 }
 
 // observedRoutes lists the containers proximo observes without routing: the ones
@@ -282,9 +182,8 @@ func observedRoutes(cs []container.Summary) []Route {
 // a served route, carrying the qualified host it also answers on, plus one row
 // per host a route did not get. A Collision is reported, never silently
 // resolved — a loser absent from the listing is exactly how the condition used
-// to hide. refused maps a container to the reason its proximo.inspect could not
-// be honoured.
-func servedRoutes(resolved routeResolution, refused map[string]string, shareTCP map[string]bool, tld string, peer PeerNames) []Route {
+// to hide.
+func servedRoutes(resolved routeResolution, tld string, peer PeerNames) []Route {
 	// peerName is "" whenever the route is not served on its peer names.
 	peerName := func(rc routedContainer, h string) string {
 		if !rc.share || peer == (PeerNames{}) || h == "" {
@@ -324,10 +223,10 @@ func servedRoutes(resolved routeResolution, refused map[string]string, shareTCP 
 			// same certificate, so it rides this row rather than getting another.
 			qualified := rc.servedQualified(host)
 			if rc.isTCP() {
-				routes = append(routes, Route{Container: rc.name, Host: host, Qualified: qualified, TCPPorts: rc.tcpPorts, TLSMode: rc.tcpTLS, Backends: backends, InspectNote: refused[rc.name], ShareTCP: shareTCP[rc.name]})
+				routes = append(routes, Route{Container: rc.name, Host: host, Qualified: qualified, TCPPorts: rc.tcpPorts, TLSMode: rc.tcpTLS, Backends: backends, InspectNote: rc.inspectNote, ShareTCP: rc.shareTCP})
 				continue
 			}
-			routes = append(routes, Route{Container: rc.name, Host: host, Qualified: qualified, Path: rc.path, URL: "https://" + host + rc.path, Middlewares: rc.mw.active(), Backends: backends, Inspect: rc.inspect, InspectNote: refused[rc.name],
+			routes = append(routes, Route{Container: rc.name, Host: host, Qualified: qualified, Path: rc.path, URL: "https://" + host + rc.path, Middlewares: rc.mw.active(), Backends: backends, Inspect: rc.inspect, InspectNote: rc.inspectNote,
 				Share: rc.share, ShareOutside: rc.share && !strings.HasSuffix(host, "."+tld), Peer: peerName(rc, host), PeerQualified: peerName(rc, qualified)})
 		}
 	}
@@ -335,9 +234,8 @@ func servedRoutes(resolved routeResolution, refused map[string]string, shareTCP 
 }
 
 // dashboardRoutes returns the Traefik dashboard self-route when the stack's
-// Traefik container is running. The watcher writes that route on every
-// reconcile (watcher.dashboardRoute), so status mirrors the same condition
-// instead of classifying the role-labeled container (which never routes).
+// Traefik container is running: the row of dashboardRoute, which no
+// classification of the role-labeled container (which never routes) yields.
 func dashboardRoutes(cs []container.Summary, tld string) []Route {
 	for _, c := range cs {
 		if c.Labels[RoleLabel] == traefikRole {

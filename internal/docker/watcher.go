@@ -148,29 +148,31 @@ var unsafeNameRe = regexp.MustCompile(`[^a-zA-Z0-9_.-]+`)
 
 // routedContainer is the per-container routing model built during reconcile.
 type routedContainer struct {
-	name     string            // primary container name (used as the backend DNS name)
-	id       string            // container ID (for collision disambiguation)
-	safe     string            // sanitized name used for filenames / router ids
-	hosts    []string          // routed hostnames
-	port     int               // resolved backend port (proximo path only)
-	proximo  bool              // true when routed via proximo.hosts (generate dynamic config)
-	redirect bool              // true when proximo.redirect opts in to an HTTP->HTTPS redirect
-	path     string            // proximo.path prefix scoping the routes ("" = match all paths)
-	strip    bool              // true when proximo.path.strip removes the prefix before the backend
-	internal bool              // routed to a Traefik internal service (api@internal): no backend port is resolved
-	inspect  bool              // true when proximo.inspect routes this container through the Inspection hop
-	mw       middlewareSet     // curated proximo middlewares (auth/cors/headers) attached to the router
-	tcpPorts []int             // TCP backend ports (proximo.tcp.port/.ports); non-empty makes the container TCP-routed instead of HTTP
-	tcpTLS   string            // TCP TLS mode: tcpTLSTerminate (default) or tcpTLSPassthrough (only meaningful when tcpPorts is set)
-	addr     string            // the container's address on Docker's default bridge when that is how it is reached; "" when its name resolves. Read via backend()
-	servers  []string          // backend hosts for the load balancer; read via backends(), never directly (nil means the single backend rc.backend(); >1 => round-robin replicas)
-	ns       string            // Namespace: the Compose project name (see namespaceOf); "" outside a project
-	service  string            // Compose service name; with ns it names the route's files (see safeBase)
-	qual     map[string]string // declared host -> the qualified host derived from it; nil when there is no Namespace. Written once by qualifyHosts and never mutated after.
-	natives  []string          // hosts a native traefik.* router rule on this container claims; Traefik's Docker provider routes them, so proximo never stands a second router on one
-	share    bool              // true when proximo.share asks for the route to be served on its peer names too (HTTP routes only)
-	denied   []denyRule        // native rules the watcher blocks, on an entry of deniedNatives only
-	peer     []string          // the peer names served, derived after resolution; never merged into hosts, which feed the local CA's SANs and the Collision detector
+	name        string            // primary container name (used as the backend DNS name)
+	id          string            // container ID (for collision disambiguation)
+	safe        string            // sanitized name used for filenames / router ids
+	hosts       []string          // routed hostnames
+	port        int               // resolved backend port (proximo path only)
+	proximo     bool              // true when routed via proximo.hosts (generate dynamic config)
+	redirect    bool              // true when proximo.redirect opts in to an HTTP->HTTPS redirect
+	path        string            // proximo.path prefix scoping the routes ("" = match all paths)
+	strip       bool              // true when proximo.path.strip removes the prefix before the backend
+	internal    bool              // routed to a Traefik internal service (api@internal): no backend port is resolved
+	inspect     bool              // true when proximo.inspect routes this container through the Inspection hop
+	mw          middlewareSet     // curated proximo middlewares (auth/cors/headers) attached to the router
+	tcpPorts    []int             // TCP backend ports (proximo.tcp.port/.ports); non-empty makes the container TCP-routed instead of HTTP
+	tcpTLS      string            // TCP TLS mode: tcpTLSTerminate (default) or tcpTLSPassthrough (only meaningful when tcpPorts is set)
+	addr        string            // the container's address on Docker's default bridge when that is how it is reached; "" when its name resolves. Read via backend()
+	servers     []string          // backend hosts for the load balancer; read via backends(), never directly (nil means the single backend rc.backend(); >1 => round-robin replicas)
+	ns          string            // Namespace: the Compose project name (see namespaceOf); "" outside a project
+	service     string            // Compose service name; with ns it names the route's files (see safeBase)
+	qual        map[string]string // declared host -> the qualified host derived from it; nil when there is no Namespace. Written once by qualifyHosts and never mutated after.
+	natives     []string          // hosts a native traefik.* router rule on this container claims; Traefik's Docker provider routes them, so proximo never stands a second router on one
+	share       bool              // true when proximo.share asks for the route to be served on its peer names too (HTTP routes only)
+	shareTCP    bool              // proximo.share asked for on a TCP route, where it is ignored
+	inspectNote string            // why proximo.inspect was asked for and could not be honoured, for status to show
+	denied      []denyRule        // native rules the watcher blocks, on an entry of deniedNatives only
+	peer        []string          // the peer names served, derived after resolution; never merged into hosts, which feed the local CA's SANs and the Collision detector
 }
 
 // qualifyHosts gives every declared host under tld the qualified counterpart
@@ -469,14 +471,11 @@ func (w *Watcher) reconcile(ctx context.Context) error {
 	}
 	containers := result.Items
 	w.noteHealthy(containers)
-	// One answer per container for the whole pass, so the routers written and
-	// the inventory published cannot disagree over a transient inspect failure.
-	inspect := memoInspect(w.cli.ContainerInspect)
 
 	traefikID, traefikNets := findStackContainer(containers, traefikRole)
 	if traefikID == "" {
 		// Traefik not running yet: the inventory says every route is down.
-		w.writeInventory(routesOf(ctx, inspect, containers, w.tld, PeerNames{}, nil))
+		w.writeInventory(planRoutes(ctx, w.cli.ContainerInspect, containers, w.tld, PeerNames{}).rows)
 		// No route is served, so the warnings no longer hold: say them again
 		// when Traefik is back.
 		w.loggedWarnings = map[string]bool{}
@@ -487,109 +486,62 @@ func (w *Watcher) reconcile(ctx context.Context) error {
 	// then simply never resolves, and the route's own 502 says so.
 	inspectorID, inspectorNets := findStackContainer(containers, "inspector")
 
-	desired := map[string]bool{}
-	inspectDesired := map[string]bool{}
-	unhashed := map[string]string{}
-	var routed []routedContainer
-	for _, c := range containers {
-		if !isRouted(c) {
-			continue
-		}
-		if !isHealthRoutable(c) {
-			// Health-gated and not yet healthy: withhold the network attach,
-			// router, and cert. Leaving it out of `desired`/`routed` makes the
-			// existing stale-route/cert sweep and the traefik-network disconnect
-			// withdraw a route when a healthy container later turns unhealthy.
-			continue
-		}
-		for _, netID := range targetNetworks(c) {
-			desired[netID] = true
-			// ponytail: keyed off the label rather than the resolved route, so a
-			// replica set whose Inspection is refused below leaves the hop
-			// attached to one network it will not use. Harmless, and it keeps the
-			// attach decision in the one loop that already has the container.
-			if isProximoInspect(c.Labels) {
-				inspectDesired[netID] = true
-			}
-		}
-		rc, ok, why := w.buildRouted(ctx, inspect, c)
-		if why != "" {
-			unhashed[c.ID] = why
-		}
-		if !ok {
-			rc = rc.nativeClaims()
-		}
-		routed = append(routed, rc)
+	// Read afresh each pass, so the stack picks up a ceremony at the next
+	// reconcile; nil on a machine that has not opted in, or one missing a value.
+	w.peer = nil
+	if w.caDir != "" {
+		w.peer = loadPeerMaterial(w.caDir)
 	}
-	routed = append(routed, deniedNatives(containers)...)
-	// The dashboard self-route is rebuilt every pass, independently of the
-	// container list: the Traefik container itself stays excluded by
-	// isRouted/classifyHosts (proximo.role), so it can never reach this path
-	// through classification. It carries its own reserved safe id, which
-	// assignSafeNames leaves alone.
-	routed = append(routed, w.dashboardRoute())
-	res := resolveRoutes(routed)
-	routed = res.kept
-	// Safe names are assigned on the resolved set: replicas of one service share
-	// a base, so naming them before the merge would suffix the survivor away from
-	// the stable name it is entitled to.
-	assignSafeNames(routed)
-	w.sharePeers(routed)
-	current := map[string]bool{}
-	warnOnce := func(format string, args ...any) {
-		line := fmt.Sprintf("proximo watcher: "+format, args...)
-		if !w.loggedWarnings[line] {
-			log.Print(line)
-		}
-		current[line] = true
-	}
-	for _, c := range res.collisions {
-		warnOnce("container %s: %s (path %q)", c.name, c.note, c.path)
-	}
-	for _, rc := range routed {
-		if rc.denied != nil {
-			for _, r := range deniedRows(rc) {
-				warnOnce("container %s: %s", rc.name, r.Note)
-			}
-		}
-	}
-	for _, m := range res.merges {
-		warnOnce("container %s joins %s as a round-robin replica on host %q (identical host and backend); traffic is balanced across them", m.member, m.rep, m.host)
-	}
-	for _, name := range res.inspectDropped {
-		warnOnce("container %s: %s ignored — the route balances across several replicas and Inspection forwards to a single backend; scale the service to one replica to inspect it", name, proximoInspectLabel)
-	}
-	w.loggedWarnings = current
+	plan := w.hashPasswords(planRoutes(ctx, w.cli.ContainerInspect, containers, w.tld, w.peer.Names()))
+	w.logWarnings(plan.warnings)
 
-	w.syncNetworks(ctx, "traefik", traefikID, traefikNets, desired)
+	w.syncNetworks(ctx, "traefik", traefikID, traefikNets, plan.traefikNets)
 	if inspectorID != "" {
-		w.syncNetworks(ctx, "inspector", inspectorID, inspectorNets, inspectDesired)
+		w.syncNetworks(ctx, "inspector", inspectorID, inspectorNets, plan.inspectorNets)
 	}
-
-	w.syncDynamic(routed)
-	w.syncCerts(append(routed, nativeCerts(res.proximoNatives)...))
-	// The same rows `proximo status` prints, from the same classifier and the
-	// same inspections; the peer names are the ones this pass served.
-	w.writeInventory(routesOf(ctx, inspect, containers, w.tld, w.peer.Names(), unhashed))
+	w.syncDynamic(plan.routes)
+	w.syncCerts(plan.routes)
+	w.writeInventory(plan.rows)
 	return nil
 }
 
-// memoInspect answers each container once — errors included — for the life of
-// the returned inspector: one reconcile pass.
-func memoInspect(inspect inspector) inspector {
-	type answer struct {
-		res client.ContainerInspectResult
-		err error
-	}
-	seen := map[string]answer{}
-	return func(ctx context.Context, id string, opts client.ContainerInspectOptions) (client.ContainerInspectResult, error) {
-		if a, ok := seen[id]; ok {
-			return a.res, a.err
+// hashPasswords makes every planned basic-auth password the hash Traefik reads.
+// A route left with no credential is withheld before anything is written, which
+// may give its hosts to a route not hashed yet: hence the loop, one container
+// shorter each time.
+func (w *Watcher) hashPasswords(plan routePlan) routePlan {
+	for {
+		failed := map[string]string{}
+		for i := range plan.routes {
+			rc := &plan.routes[i]
+			if len(rc.mw.auth) == 0 {
+				continue
+			}
+			w.materializeAuth(rc)
+			if len(rc.mw.auth) == 0 {
+				failed[rc.id] = authUnusableNote("no password could be hashed")
+			}
 		}
-		res, err := inspect(ctx, id, opts)
-		seen[id] = answer{res, err}
-		return res, err
+		if len(failed) == 0 {
+			return plan
+		}
+		plan = plan.withhold(failed)
 	}
+}
+
+// logWarnings logs a plan's warnings: one marked once when it appears, the
+// others on every pass.
+func (w *Watcher) logWarnings(warnings []planWarning) {
+	current := map[string]bool{}
+	for _, warning := range warnings {
+		if !warning.once || !w.loggedWarnings[warning.text] {
+			log.Print("proximo watcher: " + warning.text)
+		}
+		if warning.once {
+			current[warning.text] = true
+		}
+	}
+	w.loggedWarnings = current
 }
 
 func (w *Watcher) writeInventory(routes []Route) {
@@ -601,46 +553,17 @@ func (w *Watcher) writeInventory(routes []Route) {
 	}
 }
 
-// sharePeers gives every shared route its peer names, from the hosts it serves
-// once resolved. It reads the peer material afresh each pass, so the stack picks
-// up a ceremony at the next reconcile; without it — a machine that has not
-// opted in, or one missing a value — no route gets a peer name.
-func (w *Watcher) sharePeers(routed []routedContainer) {
-	w.peer = nil
-	if w.caDir != "" {
-		w.peer = loadPeerMaterial(w.caDir)
-	}
-	if w.peer == nil {
-		return
-	}
-	for i := range routed {
-		rc := &routed[i]
-		if !rc.share || rc.isTCP() || rc.internal {
-			continue
-		}
-		var outside, tooLong []string
-		rc.peer, outside, tooLong = rc.peerHosts(w.tld, w.peer.names)
-		for _, h := range outside {
-			log.Printf("proximo watcher: container %s: %s is outside .%s, so it has no peer name; its other hosts are still shared", rc.name, h, w.tld)
-		}
-		for _, h := range tooLong {
-			log.Printf("proximo watcher: container %s: the peer name of %s would exceed 253 octets or a 63-octet label; not served on it", rc.name, h)
-		}
-	}
-}
-
 // dashboardRoute synthesizes the self-route serving Traefik's dashboard at
 // https://traefik.<tld>. It is marked internal so it targets api@internal and
 // never flows through resolveBackendPort (there is no backend container).
 // redirect is always on — the dashboard is a stack-owned host, so unlike user
 // containers (opt-in via proximo.redirect) http://traefik.<tld> always
 // redirects to https:// instead of 404ing on :80.
-// w.tld is always set — NewWatcher defaults it to config.DefaultTLD.
-func (w *Watcher) dashboardRoute() routedContainer {
+func dashboardRoute(tld string) routedContainer {
 	return routedContainer{
 		name:     "traefik",
 		safe:     dashboardSafe,
-		hosts:    []string{dashboardHost(w.tld)},
+		hosts:    []string{dashboardHost(tld)},
 		proximo:  true,
 		internal: true,
 		redirect: true,
@@ -652,8 +575,8 @@ func (w *Watcher) dashboardRoute() routedContainer {
 // context without a *Watcher receiver.
 type inspector func(context.Context, string, client.ContainerInspectOptions) (client.ContainerInspectResult, error)
 
-// classifyInfo carries diagnostics produced by classify for the caller to log.
-// The watcher logs them; `proximo status` ignores them (it stays quiet).
+// classifyInfo carries diagnostics produced by classify, which the plan turns
+// into warnings. The watcher logs them; `proximo status` stays quiet.
 type classifyInfo struct {
 	invalidHosts    []string       // invalid entries found in proximo.hosts
 	invalidPath     string         // proximo.path value that failed validation (skips the container)
@@ -674,14 +597,13 @@ type portResult struct {
 	exposedTCP int    // number of exposed TCP ports (set when ambiguous)
 }
 
-// classify is the single full routing decision shared by the watcher
-// (buildRouted) and `proximo status` (Routes): it runs classifyHosts and, on the
-// proximo branch, resolves the backend port via the injected inspect function so
-// the two cannot diverge about what is actually served. It returns the routing
-// model, whether the container is effectively routed, and diagnostics for the
-// caller to log. The returned routedContainer keeps its hosts even when ok is
-// false (unresolved port) so callers can flag it. tld is the configured proximo
-// TLD, needed to derive the qualified host every proximo route answers on.
+// classify is one container's full routing decision, taken once per plan
+// (planRoutes): it runs classifyHosts and, on the proximo branch, resolves the
+// backend port via the injected inspect function. It returns the routing model,
+// whether the container is effectively routed, and diagnostics to warn about.
+// The returned routedContainer keeps its hosts even when ok is false (unresolved
+// port) so callers can flag it. tld is the configured proximo TLD, needed to
+// derive the qualified host every proximo route answers on.
 // classify never logs.
 func classify(ctx context.Context, inspect inspector, c container.Summary, tld string) (routedContainer, bool, classifyInfo) {
 	hosts, proximo, invalid := classifyHosts(c.Labels)
@@ -753,11 +675,13 @@ func classify(ctx context.Context, inspect inspector, c container.Summary, tld s
 				// Inspection injects into an HTTP response body; a TCP (SNI)
 				// route has none to inject.
 				info.tcpIgnoredHTTP = append(info.tcpIgnoredHTTP, proximoInspectLabel)
+				rc.inspectNote = "inspection off: a TCP route has no response body to inject into"
 			}
 			if isTruthyLabel(c.Labels, proximoShareLabel) {
 				// A TCP route has no HTTP layer, and a passthrough backend could
 				// not present a peer certificate anyway.
 				info.tcpIgnoredHTTP = append(info.tcpIgnoredHTTP, proximoShareLabel)
+				rc.shareTCP = true
 			}
 			rc.mw = middlewareSet{}
 			return rc, true, info
@@ -792,73 +716,6 @@ func classify(ctx context.Context, inspect inspector, c container.Summary, tld s
 	return rc, true, info
 }
 
-// buildRouted is the watcher's thin wrapper over classify: it resolves ports
-// through the watcher's Docker client, logs the diagnostics classify returns and
-// hashes the basic-auth passwords. ok=false means the container gets no
-// route/cert (e.g. ambiguous port, no usable proximo.auth credential, or a
-// native container with no Host rule). unhashed is the note for a route withheld
-// because no password could be hashed, the one cause classify cannot see.
-func (w *Watcher) buildRouted(ctx context.Context, inspect inspector, c container.Summary) (rc routedContainer, ok bool, unhashed string) {
-	rc, ok, info := classify(ctx, inspect, c, w.tld)
-	for _, h := range info.invalidHosts {
-		log.Printf("proximo watcher: container %s: ignoring invalid host %q in %s", rc.name, h, proximoHostsLabel)
-	}
-	if info.invalidPath != "" {
-		log.Printf("proximo watcher: container %s: invalid %s=%q (must start with %q); not routed", rc.name, proximoPathLabel, info.invalidPath, "/")
-	}
-	if info.portFailed {
-		logPortFailure(rc.name, info.port)
-	}
-	for _, p := range info.invalidTCPPorts {
-		log.Printf("proximo watcher: container %s: ignoring invalid TCP port %q in %s/%s", rc.name, p, proximoTCPPortLabel, proximoTCPPortsLabel)
-	}
-	if info.tcpDowngraded {
-		log.Printf("proximo watcher: container %s: no valid TCP port left; not TCP-routed, falling back to HTTP classification", rc.name)
-	}
-	// The TLS mode only matters for a TCP route; warn about a bad value only when
-	// the container is actually TCP-routed, so a stray label on an HTTP container
-	// is not reported as if it changed anything.
-	if info.invalidTCPTLS != "" && rc.isTCP() {
-		log.Printf("proximo watcher: container %s: invalid %s=%q (want %s or %s); defaulting to %s", rc.name, proximoTCPTLSLabel, info.invalidTCPTLS, tcpTLSTerminate, tcpTLSPassthrough, tcpTLSTerminate)
-	}
-	for _, lbl := range info.tcpIgnoredHTTP {
-		log.Printf("proximo watcher: container %s: %s set on a TCP route but ignored — SNI routing has no HTTP layer; remove the label or drop %s if you need HTTP middlewares/path", rc.name, lbl, proximoTCPPortLabel)
-	}
-	logMiddlewareWarnings(rc.name, info.middleware)
-	if info.middleware.authUnusable != "" && !rc.isTCP() {
-		log.Printf("proximo watcher: container %s: not routed: %s", rc.name, info.middleware.authUnusable)
-	}
-	// Hashed here rather than when the router is written, so a route left with no
-	// credential is withheld from every step that follows: router, certificate,
-	// peer names, host claims.
-	if ok && len(rc.mw.auth) > 0 {
-		w.materializeAuth(&rc)
-		if len(rc.mw.auth) == 0 {
-			unhashed = authUnusableNote("no password could be hashed")
-			log.Printf("proximo watcher: container %s: not routed: %s", rc.name, unhashed)
-			return rc, false, unhashed
-		}
-	}
-	return rc, ok, ""
-}
-
-// logMiddlewareWarnings logs (watcher-side) each per-middleware validation
-// failure: an unusable auth entry, a blank CORS value, or an invalid header name.
-// Each drops that one entry and leaves the other middlewares intact; a
-// proximo.auth left with no credential also withholds the route, which
-// buildRouted logs.
-func logMiddlewareWarnings(name string, info middlewareInfo) {
-	for _, why := range info.invalidAuth {
-		log.Printf("proximo watcher: container %s: ignoring invalid credential in %s, %s", name, proximoAuthLabel, why)
-	}
-	if info.emptyCors {
-		log.Printf("proximo watcher: container %s: ignoring blank %s (want true or an origin list); other routing unaffected", name, proximoCorsLabel)
-	}
-	for _, h := range info.invalidHeaders {
-		log.Printf("proximo watcher: container %s: ignoring %s%s with invalid header name; other routing unaffected", name, proximoHeaderPrefix, h)
-	}
-}
-
 // resolveBackendPort returns the backend port for a proximo-routed container. It
 // uses proximo.port when set; otherwise it inspects the container and returns the
 // single exposed TCP port. ok=false (with a portResult explaining why) when the
@@ -890,23 +747,9 @@ func resolveBackendPort(ctx context.Context, inspect inspector, c container.Summ
 	return p, true, portResult{}
 }
 
-// logPortFailure logs (watcher-side) why a proximo route's backend port could not
-// be resolved, reproducing the original per-cause messages.
-func logPortFailure(name string, res portResult) {
-	switch {
-	case res.badLabel != "":
-		log.Printf("proximo watcher: container %s has invalid %s=%q", name, proximoPortLabel, res.badLabel)
-	case res.inspectErr != nil:
-		log.Printf("proximo watcher: inspect %s: %v", name, res.inspectErr)
-	default:
-		log.Printf("proximo watcher: container %s exposes %d TCP port(s); set %s to disambiguate",
-			name, res.exposedTCP, proximoPortLabel)
-	}
-}
-
 // hint is the short, user-facing reason a proximo route's backend port could not
 // be resolved, for `proximo status` to display. It mirrors the cause split of
-// logPortFailure so status and the watcher logs agree on the why.
+// warning so status and the watcher logs agree on the why.
 func (res portResult) hint() string {
 	switch {
 	case res.badLabel != "":
@@ -915,6 +758,18 @@ func (res portResult) hint() string {
 		return "cannot detect backend port (inspect failed)"
 	default:
 		return "set " + proximoPortLabel + " (exposes " + strconv.Itoa(res.exposedTCP) + " TCP ports)"
+	}
+}
+
+// warning is the watcher's log line for the same failure.
+func (res portResult) warning(name string) string {
+	switch {
+	case res.badLabel != "":
+		return fmt.Sprintf("container %s has invalid %s=%q", name, proximoPortLabel, res.badLabel)
+	case res.inspectErr != nil:
+		return fmt.Sprintf("inspect %s: %v", name, res.inspectErr)
+	default:
+		return fmt.Sprintf("container %s exposes %d TCP port(s); set %s to disambiguate", name, res.exposedTCP, proximoPortLabel)
 	}
 }
 
@@ -983,9 +838,9 @@ func (w *Watcher) syncDynamic(routed []routedContainer) {
 // already in htpasswd hash form. Hashes are cached per plaintext so the emitted
 // router file is byte-stable across reconciles (see Watcher.authHashes). A
 // hashing failure drops that one credential with a warning, leaving the rest;
-// the caller withholds a route left with none.
+// hashPasswords withholds a route left with none.
 func (w *Watcher) materializeAuth(rc *routedContainer) {
-	kept := rc.mw.auth[:0]
+	var kept []authCred // never the label's own slice: the plan still holds it
 	for _, c := range rc.mw.auth {
 		if c.hashed {
 			kept = append(kept, c)
@@ -1684,13 +1539,14 @@ type nativeHost struct{ name, id, host string }
 // Kept apart from the container's own route, whose hosts exclude them; the id
 // keeps the file name clear of that route's.
 func nativeCerts(natives []nativeHost) []routedContainer {
-	hosts := map[string][]string{}
-	for _, n := range natives {
-		hosts[n.id] = append(hosts[n.id], n.host)
-	}
 	var out []routedContainer
-	for id, hs := range hosts {
-		out = append(out, routedContainer{safe: "native-" + short(id), hosts: hs})
+	for _, n := range natives {
+		safe := "native-" + short(n.id)
+		if i := slices.IndexFunc(out, func(rc routedContainer) bool { return rc.safe == safe }); i >= 0 {
+			out[i].hosts = append(out[i].hosts, n.host)
+			continue
+		}
+		out = append(out, routedContainer{safe: safe, hosts: []string{n.host}})
 	}
 	return out
 }
@@ -1702,9 +1558,8 @@ func nativeCerts(natives []nativeHost) []routedContainer {
 // host routes only, since path-scoped routes are never replica-merged. Distinct
 // routes then claim hosts one at a time, so a container losing one host keeps
 // the rest. Native (non-proximo) routes are never merged and never lose a host:
-// Traefik's Docker provider owns them. It is the shared resolver behind both the
-// watcher (which logs the collisions and the merges) and `proximo status` (which
-// renders them as rows), so the two agree on what is served.
+// Traefik's Docker provider owns them. The plan
+// turns its collisions and merges into warnings and rows (routePlan.settle).
 func resolveRoutes(routed []routedContainer) routeResolution {
 	var (
 		kept           []routedContainer
@@ -1754,6 +1609,7 @@ func resolveRoutes(routed []routedContainer) routeResolution {
 	for _, g := range groups {
 		if g.inspect && len(g.servers) > 1 {
 			g.inspect = false
+			g.inspectNote = "inspection off: route balances across replicas"
 			inspectDropped = append(inspectDropped, g.name)
 		}
 	}

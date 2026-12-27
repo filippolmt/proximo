@@ -1,14 +1,10 @@
 package docker
 
 import (
-	"context"
 	"encoding/json"
-	"errors"
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/moby/moby/client"
 )
 
 // TestNewInventory: one entry per status row, carrying only the names the route
@@ -79,25 +75,6 @@ func TestMarkStackDown(t *testing.T) {
 	}
 	if rows[1].Kind() != RowObserved {
 		t.Errorf("observed row = %+v, want it left alone", rows[1])
-	}
-}
-
-// TestMemoInspect: one pass asks Docker about a container once, so the routers
-// it writes and the inventory it publishes come from the same answer — a
-// failure included.
-func TestMemoInspect(t *testing.T) {
-	calls := 0
-	inspect := memoInspect(func(context.Context, string, client.ContainerInspectOptions) (client.ContainerInspectResult, error) {
-		calls++
-		return client.ContainerInspectResult{}, errors.New("transient")
-	})
-	for range 3 {
-		if _, err := inspect(context.Background(), "c1", client.ContainerInspectOptions{}); err == nil {
-			t.Fatal("want the cached error")
-		}
-	}
-	if calls != 1 {
-		t.Errorf("inspect reached Docker %d times, want 1", calls)
 	}
 }
 

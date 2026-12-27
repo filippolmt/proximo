@@ -1,0 +1,203 @@
+package docker
+
+import (
+	"bytes"
+	"context"
+	"log"
+	"maps"
+	"os"
+	"slices"
+	"strings"
+	"testing"
+
+	"github.com/moby/moby/api/types/container"
+	"github.com/moby/moby/api/types/network"
+	"github.com/moby/moby/client"
+)
+
+// planOf plans cs with every container exposing 8080/tcp, and fails the test if
+// the plan logs or inspects a container twice.
+func planOf(t *testing.T, peer PeerNames, cs ...container.Summary) routePlan {
+	t.Helper()
+	var logs bytes.Buffer
+	log.SetOutput(&logs)
+	defer log.SetOutput(os.Stderr)
+	inspected := map[string]int{}
+	expose := exposeInspect(network.PortSet{network.MustParsePort("8080/tcp"): {}})
+	plan := planRoutes(t.Context(), func(ctx context.Context, id string, o client.ContainerInspectOptions) (client.ContainerInspectResult, error) {
+		inspected[id]++
+		return expose(ctx, id, o)
+	}, cs, "test", peer)
+	for id, n := range inspected {
+		if n > 1 {
+			t.Errorf("%s inspected %d times, want at most once", id, n)
+		}
+	}
+	if logs.Len() != 0 {
+		t.Errorf("the plan logged:\n%s", &logs)
+	}
+	return plan
+}
+
+// planText is the plan in short: "<safe name> <hosts> <backends>" per route,
+// "<kind> <container> <host>" per row, and the texts of the warnings.
+func planText(p routePlan) (routes, rows, warnings []string) {
+	for _, rc := range p.routes {
+		s := rc.safe + " " + strings.Join(append(slices.Clone(rc.hosts), rc.peer...), ",")
+		if len(rc.servers) > 0 && !rc.internal {
+			s += " " + strings.Join(rc.servers, ",")
+		}
+		routes = append(routes, s)
+	}
+	kinds := map[RowKind]string{RowServed: "served", RowObserved: "observed", RowCollision: "collision", RowFlagged: "flagged"}
+	for _, r := range p.rows {
+		rows = append(rows, strings.TrimSpace(kinds[r.Kind()]+" "+r.Container+" "+r.Host))
+	}
+	for _, w := range p.warnings {
+		warnings = append(warnings, w.text)
+	}
+	slices.Sort(routes)
+	return routes, rows, warnings
+}
+
+// TestPlanRoutes: a container list in, the whole decision out.
+func TestPlanRoutes(t *testing.T) {
+	const (
+		hosts, port = proximoHostsLabel, proximoPortLabel
+		rule        = "traefik.http.routers.r.rule"
+		dash        = "dashboard traefik.test"
+		dashRow     = "served proximo-traefik-1 traefik.test"
+	)
+	for name, tc := range map[string]struct {
+		cs                     []container.Summary
+		peer                   PeerNames
+		routes, rows           []string
+		traefikNet, inspectNet []string
+		warnings               []string // one substring each, in order
+	}{
+		"nothing routed": {routes: []string{dash}, rows: []string{dashRow}},
+		"port detected": {
+			cs:         []container.Summary{app("shop/api-1", hosts, "api.test")},
+			routes:     []string{dash, "shop-api api.test,api.shop.test shop-api-1"},
+			rows:       []string{"served shop-api-1 api.test", dashRow},
+			traefikNet: []string{"shop-api-1-net"},
+		},
+		"starting": {
+			cs:     []container.Summary{withHealth(app("web", hosts, "web.test", port, "80", proximoInspectLabel, "true"), container.Starting)},
+			routes: []string{dash},
+			rows:   []string{dashRow, "flagged web web.test"},
+		},
+		"unresolved port keeps its networks": {
+			cs:         []container.Summary{app("web", hosts, "web.test", port, "nope", proximoInspectLabel, "true")},
+			routes:     []string{dash},
+			rows:       []string{dashRow, "flagged web web.test"},
+			traefikNet: []string{"web-net"}, inspectNet: []string{"web-net"},
+			warnings: []string{"container web has invalid proximo.port"},
+		},
+		"invalid path has no row": {
+			cs:         []container.Summary{app("web", hosts, "web.test", port, "80", proximoPathLabel, "nope")},
+			routes:     []string{dash},
+			rows:       []string{dashRow},
+			traefikNet: []string{"web-net"},
+			warnings:   []string{"invalid proximo.path"},
+		},
+		"unusable auth frees the host": {
+			cs: []container.Summary{
+				app("a", hosts, "web.test", port, "80", proximoAuthLabel, "alice"),
+				app("b", hosts, "web.test", port, "80"),
+			},
+			routes:     []string{"b web.test b", dash},
+			rows:       []string{dashRow, "flagged a web.test", "served b web.test"},
+			traefikNet: []string{"a-net", "b-net"},
+			warnings:   []string{"ignoring invalid credential", "container a: not routed"},
+		},
+		"replicas refuse Inspection": {
+			cs: []container.Summary{
+				app("shop/web-2", hosts, "web.test", port, "80", proximoInspectLabel, "true"),
+				app("shop/web-1", hosts, "web.test", port, "80", proximoInspectLabel, "true"),
+			},
+			routes:     []string{dash, "shop-web web.test,web.shop.test shop-web-1,shop-web-2"},
+			rows:       []string{dashRow, "served shop-web-1 web.test"},
+			traefikNet: []string{"shop-web-1-net", "shop-web-2-net"}, inspectNet: []string{"shop-web-1-net", "shop-web-2-net"},
+			warnings: []string{"shop-web-2 joins shop-web-1", "proximo.inspect ignored"},
+		},
+		"native rule beside its own proximo route": {
+			cs:         []container.Summary{app("both", hosts, "both.test, mine.test", port, "80", enableLabel, "true", rule, "Host(`both.test`)")},
+			routes:     []string{"both mine.test both", dash, "native-both-id both.test"},
+			rows:       []string{"collision both both.test", "served both both.test", "served both mine.test", dashRow},
+			traefikNet: []string{"both-net"},
+			warnings:   []string{"both.test is also matched by a traefik.* rule"},
+		},
+		"native rule asking for auth": {
+			cs:         []container.Summary{app("g", enableLabel, "true", rule, "Host(`g.test`)", proximoAuthLabel, "alice:$2y$hash")},
+			routes:     []string{dash, "deny-g-id g.test"},
+			rows:       []string{"flagged g g.test", dashRow},
+			traefikNet: []string{"g-net"},
+			warnings:   []string{"the traefik.* rule for g.test is blocked"},
+		},
+		"shared": {
+			cs:         []container.Summary{app("web", hosts, "web.test, web.example.com", port, "80", proximoShareLabel, "true")},
+			peer:       PeerNames{Machine: "m", Suffix: "mesh.internal"},
+			routes:     []string{dash, "web web.test,web.example.com,web.m.mesh.internal web"},
+			rows:       []string{dashRow, "served web web.example.com", "served web web.test"},
+			traefikNet: []string{"web-net"},
+			warnings:   []string{"web.example.com is outside .test"},
+		},
+		"observed": {
+			cs:     []container.Summary{app("worker", TranscriptLabel, "true")},
+			routes: []string{dash},
+			rows:   []string{dashRow, "observed worker"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := planOf(t, tc.peer, append(stackServices(), tc.cs...)...)
+			routes, rows, warnings := planText(p)
+			if !slices.Equal(routes, tc.routes) {
+				t.Errorf("routes = %q, want %q", routes, tc.routes)
+			}
+			if !slices.Equal(rows, tc.rows) {
+				t.Errorf("rows = %q, want %q", rows, tc.rows)
+			}
+			if got := slices.Sorted(maps.Keys(p.traefikNets)); !slices.Equal(got, tc.traefikNet) {
+				t.Errorf("Traefik's networks = %q, want %q", got, tc.traefikNet)
+			}
+			if got := slices.Sorted(maps.Keys(p.inspectorNets)); !slices.Equal(got, tc.inspectNet) {
+				t.Errorf("the Inspector's networks = %q, want %q", got, tc.inspectNet)
+			}
+			if !slices.EqualFunc(warnings, tc.warnings, strings.Contains) {
+				t.Errorf("warnings = %q, want %q", warnings, tc.warnings)
+			}
+		})
+	}
+}
+
+// TestPlanWithhold: a route the Watcher could not give its authentication
+// leaves the plan with its row flagged, and its host goes to the next claimant.
+// The plan it was derived from is untouched.
+func TestPlanWithhold(t *testing.T) {
+	p := planOf(t, PeerNames{}, append(stackServices(),
+		app("a", proximoHostsLabel, "web.test", proximoAuthLabel, "alice:s3cret"),
+		app("b", proximoHostsLabel, "web.test"))...)
+	before, _, _ := planText(p)
+	if !slices.Equal(before, []string{"a web.test a", "dashboard traefik.test"}) {
+		t.Fatalf("routes = %q, want a to hold web.test", before)
+	}
+
+	after := p.withhold(map[string]string{"a-id": "no usable credential"})
+	routes, rows, warnings := planText(after)
+	if !slices.Equal(routes, []string{"b web.test b", "dashboard traefik.test"}) {
+		t.Errorf("routes = %q, want b to hold web.test", routes)
+	}
+	if !slices.Equal(rows, []string{"served proximo-traefik-1 traefik.test", "flagged a web.test", "served b web.test"}) {
+		t.Errorf("rows = %q, want a flagged and b served", rows)
+	}
+	if !slices.EqualFunc(warnings, []string{"container a: not routed: no usable credential"}, strings.Contains) {
+		t.Errorf("warnings = %q", warnings)
+	}
+	if !after.traefikNets["a-net"] {
+		t.Error("a withheld route's network must stay joined")
+	}
+	if again, _, _ := planText(p); !slices.Equal(again, before) {
+		t.Errorf("withhold changed the plan it was called on: %q", again)
+	}
+}

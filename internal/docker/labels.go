@@ -102,11 +102,9 @@ func isProximoRoute(labels map[string]string) bool {
 }
 
 // classifyHosts is the single source of truth for a container's host-based
-// routing decision, shared by the watcher (buildRouted) and `proximo status`
-// (Routes) — both via classify — so the two never disagree. It returns the
-// hostnames to route,
-// whether routing is via proximo.hosts (vs native traefik.* rules), and any
-// invalid proximo.hosts entries for the caller to log. Empty hosts means no
+// routing decision, taken once per plan via classify. It returns the hostnames
+// to route, whether routing is via proximo.hosts (vs native traefik.* rules), and any
+// invalid proximo.hosts entries to warn about. Empty hosts means no
 // host-based route. Port resolution is intentionally left to the watcher.
 func classifyHosts(labels map[string]string) (hosts []string, proximo bool, invalid []string) {
 	if _, isStack := labels[RoleLabel]; isStack {

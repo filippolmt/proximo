@@ -202,11 +202,11 @@ takes the old one out and `uninstall` removes it even once the file is gone.
 ## proximo status
 
 List the **effective** routing state — the routes the watcher actually serves,
-not just declared intent. It uses the same classifier the watcher uses, so the
-two never disagree. Hosts come from the `proximo.hosts` label when present,
-otherwise from native Traefik router rules; for a `proximo.hosts` route the
-backend port is resolved the same way the watcher resolves it (explicit
-`proximo.port`, else the single exposed TCP port).
+not just declared intent. It prints the rows of the same
+[route plan](architecture.md#the-watcher) the watcher applies. Hosts come from
+the `proximo.hosts` label when present, otherwise from native Traefik router
+rules; for a `proximo.hosts` route the backend port is `proximo.port`, else the
+single exposed TCP port.
 
 ```sh
 proximo status
