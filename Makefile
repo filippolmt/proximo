@@ -176,11 +176,11 @@ e2e-inspect: build
 		|| { echo "FAIL: $$agent not served on the reserved path"; exit 1; }
 	@curl -fsS $(DEMO_URL) | grep -q data-proximo-exchange \
 		&& { echo "FAIL: $(DEMO_URL) carries no label but was injected into"; exit 1; } || true
-	@$(BIN) errors --json | grep -q "inspected.test" \
+	@$(BIN) errors --all --json | grep -q "inspected.test" \
 		|| { echo "FAIL: no Exchange recorded for inspected.test"; exit 1; }
 	@echo "OK: agent injected and served, unlabelled route untouched, Exchange recorded"
 	@echo "    (client reports need a browser: open $(INSPECT_URL) and run setTimeout(function(){ null.foo }, 0))"
-	$(BIN) errors --host inspected.test
+	$(BIN) errors --all --host inspected.test
 
 ## e2e-transcript: prove the Transcript end to end (stack must be installed/up)
 # The two things unit tests cannot reach: Traefik's real access-log output, and
