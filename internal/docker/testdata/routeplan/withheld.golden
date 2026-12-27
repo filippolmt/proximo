@@ -1,0 +1,122 @@
+-- networks --
+connect inspector shop-two-1-net
+connect traefik blog-one-1-net
+connect traefik shop-auth-1-net
+connect traefik shop-bad-1-net
+connect traefik shop-failed-1-net
+connect traefik shop-none-1-net
+connect traefik shop-path-1-net
+connect traefik shop-two-1-net
+disconnect traefik gone-net
+-- certs/blog-one.crt --
+names [one.blog.test one.test]
+-- certs/dashboard.crt --
+names [traefik.test]
+-- certs/default.pem --
+names []
+-- certs/native-shop-bad-1-i.crt --
+names [bad.test]
+-- proximo-dashboard.yml --
+http:
+  routers:
+    proximo-dashboard:
+      entryPoints:
+        - websecure
+      rule: "Host(`traefik.test`)"
+      service: api@internal
+      tls: {}
+    proximo-dashboard-redirect:
+      entryPoints:
+        - web
+      rule: "Host(`traefik.test`)"
+      service: api@internal
+      middlewares:
+        - proximo-dashboard-redirect
+  middlewares:
+    proximo-dashboard-redirect:
+      redirectScheme:
+        scheme: https
+        permanent: false
+-- proximo-route-blog-one.yml --
+http:
+  routers:
+    proximo-blog-one:
+      entryPoints:
+        - websecure
+      rule: "Host(`one.test`) || Host(`one.blog.test`)"
+      service: proximo-blog-one
+      tls: {}
+  services:
+    proximo-blog-one:
+      loadBalancer:
+        servers:
+          - url: "http://blog-one-1:8080"
+-- proximo-tls.yml --
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: $DYNAMIC/certs/default.pem
+        keyFile: $DYNAMIC/certs/default-key.pem
+  certificates:
+    - certFile: $DYNAMIC/certs/blog-one.crt
+      keyFile: $DYNAMIC/certs/blog-one.key
+    - certFile: $DYNAMIC/certs/dashboard.crt
+      keyFile: $DYNAMIC/certs/dashboard.key
+    - certFile: $DYNAMIC/certs/native-shop-bad-1-i.crt
+      keyFile: $DYNAMIC/certs/native-shop-bad-1-i.key
+-- inventory --
+{
+  "routes": [
+    {
+      "container": "shop-auth-1",
+      "claimed": "auth.test",
+      "warning": "not served — proximo.auth has no usable credential (entry 1: want user:password)"
+    },
+    {
+      "container": "shop-bad-1",
+      "claimed": "bad.test",
+      "warning": "invalid proximo.port=\"nope\"; Traefik still serves it through this container's own traefik.* rule"
+    },
+    {
+      "container": "shop-bad-1",
+      "scheme": "https",
+      "bare": "bad.test"
+    },
+    {
+      "container": "shop-failed-1",
+      "claimed": "failed.test",
+      "warning": "cannot detect backend port (inspect failed)"
+    },
+    {
+      "container": "shop-none-1",
+      "claimed": "none.test",
+      "warning": "set proximo.port (exposes 0 TCP ports)"
+    },
+    {
+      "container": "blog-one-1",
+      "scheme": "https",
+      "bare": "one.test",
+      "qualified": "one.blog.test"
+    },
+    {
+      "container": "shop-two-1",
+      "claimed": "one.test",
+      "warning": "set proximo.port (exposes 2 TCP ports)"
+    },
+    {
+      "container": "proximo-traefik-1",
+      "scheme": "https",
+      "bare": "traefik.test"
+    }
+  ]
+}
+-- status --
+Container=shop-auth-1 | Host=auth.test | Note=not served — proximo.auth has no usable credential (entry 1: want user:password)
+Container=shop-bad-1 | Host=bad.test | Note=invalid proximo.port="nope"; Traefik still serves it through this container's own traefik.* rule
+Container=shop-bad-1 | Host=bad.test | URL=https://bad.test
+Container=shop-failed-1 | Host=failed.test | Note=cannot detect backend port (inspect failed)
+Container=shop-none-1 | Host=none.test | Note=set proximo.port (exposes 0 TCP ports)
+Backends=1 | Container=blog-one-1 | Host=one.test | Qualified=one.blog.test | URL=https://one.test
+Container=shop-two-1 | Host=one.test | Note=set proximo.port (exposes 2 TCP ports)
+Container=proximo-traefik-1 | Host=traefik.test | URL=https://traefik.test

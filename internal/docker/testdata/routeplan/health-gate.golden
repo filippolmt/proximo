@@ -1,0 +1,125 @@
+-- networks --
+connect traefik blog-web-1-net
+connect traefik optout-net
+disconnect traefik gone-net
+-- certs/blog-web.crt --
+names [web.blog.test web.test]
+-- certs/dashboard.crt --
+names [traefik.test]
+-- certs/default.pem --
+names []
+-- certs/optout.crt --
+names [optout.test]
+-- proximo-dashboard.yml --
+http:
+  routers:
+    proximo-dashboard:
+      entryPoints:
+        - websecure
+      rule: "Host(`traefik.test`)"
+      service: api@internal
+      tls: {}
+    proximo-dashboard-redirect:
+      entryPoints:
+        - web
+      rule: "Host(`traefik.test`)"
+      service: api@internal
+      middlewares:
+        - proximo-dashboard-redirect
+  middlewares:
+    proximo-dashboard-redirect:
+      redirectScheme:
+        scheme: https
+        permanent: false
+-- proximo-route-blog-web.yml --
+http:
+  routers:
+    proximo-blog-web:
+      entryPoints:
+        - websecure
+      rule: "Host(`web.test`) || Host(`web.blog.test`)"
+      service: proximo-blog-web
+      tls: {}
+  services:
+    proximo-blog-web:
+      loadBalancer:
+        servers:
+          - url: "http://blog-web-1:80"
+-- proximo-route-optout.yml --
+http:
+  routers:
+    proximo-optout:
+      entryPoints:
+        - websecure
+      rule: "Host(`optout.test`)"
+      service: proximo-optout
+      tls: {}
+  services:
+    proximo-optout:
+      loadBalancer:
+        servers:
+          - url: "http://optout:80"
+-- proximo-tls.yml --
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: $DYNAMIC/certs/default.pem
+        keyFile: $DYNAMIC/certs/default-key.pem
+  certificates:
+    - certFile: $DYNAMIC/certs/blog-web.crt
+      keyFile: $DYNAMIC/certs/blog-web.key
+    - certFile: $DYNAMIC/certs/dashboard.crt
+      keyFile: $DYNAMIC/certs/dashboard.key
+    - certFile: $DYNAMIC/certs/optout.crt
+      keyFile: $DYNAMIC/certs/optout.key
+-- inventory --
+{
+  "routes": [
+    {
+      "container": "shop-api-1",
+      "path": "/v1",
+      "claimed": "api.test",
+      "warning": "starting (waiting for healthy)"
+    },
+    {
+      "container": "gone",
+      "claimed": "gone.test",
+      "warning": "unhealthy (route withdrawn until healthy)"
+    },
+    {
+      "container": "shop-noport-1",
+      "claimed": "noport.test",
+      "warning": "starting (waiting for healthy)"
+    },
+    {
+      "container": "optout",
+      "scheme": "https",
+      "bare": "optout.test"
+    },
+    {
+      "container": "proximo-traefik-1",
+      "scheme": "https",
+      "bare": "traefik.test"
+    },
+    {
+      "container": "blog-web-1",
+      "scheme": "https",
+      "bare": "web.test",
+      "qualified": "web.blog.test"
+    },
+    {
+      "container": "shop-web-1",
+      "claimed": "web.test",
+      "warning": "unhealthy (route withdrawn until healthy)"
+    }
+  ]
+}
+-- status --
+Container=shop-api-1 | Host=api.test | Note=starting (waiting for healthy) | Path=/v1
+Container=gone | Host=gone.test | Note=unhealthy (route withdrawn until healthy)
+Container=shop-noport-1 | Host=noport.test | Note=starting (waiting for healthy)
+Backends=1 | Container=optout | Host=optout.test | URL=https://optout.test
+Container=proximo-traefik-1 | Host=traefik.test | URL=https://traefik.test
+Backends=1 | Container=blog-web-1 | Host=web.test | Qualified=web.blog.test | URL=https://web.test
+Container=shop-web-1 | Host=web.test | Note=unhealthy (route withdrawn until healthy)

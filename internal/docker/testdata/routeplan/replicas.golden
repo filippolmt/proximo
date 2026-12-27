@@ -1,0 +1,194 @@
+-- networks --
+connect inspector shop-one-1-net
+connect inspector shop-web-1-net
+connect inspector shop-web-2-net
+connect traefik shop-db-1-net
+connect traefik shop-db-2-net
+connect traefik shop-docs-1-net
+connect traefik shop-docs-2-net
+connect traefik shop-one-1-net
+connect traefik shop-web-1-net
+connect traefik shop-web-2-net
+disconnect traefik gone-net
+-- certs/dashboard.crt --
+names [traefik.test]
+-- certs/default.pem --
+names []
+-- certs/shop-db.crt --
+names [db.shop.test db.test]
+-- certs/shop-docs.crt --
+names [web.shop.test web.test]
+-- certs/shop-one.crt --
+names [one.shop.test one.test]
+-- certs/shop-web.crt --
+names [web.shop.test web.test]
+-- proximo-dashboard.yml --
+http:
+  routers:
+    proximo-dashboard:
+      entryPoints:
+        - websecure
+      rule: "Host(`traefik.test`)"
+      service: api@internal
+      tls: {}
+    proximo-dashboard-redirect:
+      entryPoints:
+        - web
+      rule: "Host(`traefik.test`)"
+      service: api@internal
+      middlewares:
+        - proximo-dashboard-redirect
+  middlewares:
+    proximo-dashboard-redirect:
+      redirectScheme:
+        scheme: https
+        permanent: false
+-- proximo-route-shop-db.yml --
+tcp:
+  routers:
+    proximo-tcp-shop-db-5432:
+      entryPoints:
+        - websecure
+      rule: "HostSNI(`db.test`) || HostSNI(`db.shop.test`)"
+      service: proximo-tcp-shop-db-5432
+      tls: {}
+  services:
+    proximo-tcp-shop-db-5432:
+      loadBalancer:
+        servers:
+          - address: "shop-db-1:5432"
+          - address: "shop-db-2:5432"
+-- proximo-route-shop-docs.yml --
+http:
+  routers:
+    proximo-shop-docs:
+      entryPoints:
+        - websecure
+      rule: "(Host(`web.test`) || Host(`web.shop.test`)) && PathPrefix(`/docs`)"
+      priority: 5
+      service: proximo-shop-docs
+      tls: {}
+  services:
+    proximo-shop-docs:
+      loadBalancer:
+        servers:
+          - url: "http://shop-docs-1:80"
+-- proximo-route-shop-one.yml --
+http:
+  routers:
+    proximo-shop-one:
+      entryPoints:
+        - websecure
+      rule: "Host(`one.test`) || Host(`one.shop.test`)"
+      service: proximo-shop-one
+      middlewares:
+        - proximo-shop-one-inspect
+      tls: {}
+  middlewares:
+    proximo-shop-one-inspect:
+      headers:
+        customRequestHeaders:
+          X-Proximo-Backend: "http://shop-one-1:80"
+  services:
+    proximo-shop-one:
+      loadBalancer:
+        servers:
+          - url: "http://inspector:9000"
+-- proximo-route-shop-web.yml --
+http:
+  routers:
+    proximo-shop-web:
+      entryPoints:
+        - websecure
+      rule: "Host(`web.test`) || Host(`web.shop.test`)"
+      service: proximo-shop-web
+      tls: {}
+  services:
+    proximo-shop-web:
+      loadBalancer:
+        servers:
+          - url: "http://shop-web-1:80"
+          - url: "http://shop-web-2:80"
+-- proximo-tls.yml --
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: $DYNAMIC/certs/default.pem
+        keyFile: $DYNAMIC/certs/default-key.pem
+  certificates:
+    - certFile: $DYNAMIC/certs/dashboard.crt
+      keyFile: $DYNAMIC/certs/dashboard.key
+    - certFile: $DYNAMIC/certs/shop-db.crt
+      keyFile: $DYNAMIC/certs/shop-db.key
+    - certFile: $DYNAMIC/certs/shop-docs.crt
+      keyFile: $DYNAMIC/certs/shop-docs.key
+    - certFile: $DYNAMIC/certs/shop-one.crt
+      keyFile: $DYNAMIC/certs/shop-one.key
+    - certFile: $DYNAMIC/certs/shop-web.crt
+      keyFile: $DYNAMIC/certs/shop-web.key
+-- inventory --
+{
+  "routes": [
+    {
+      "container": "shop-db-1",
+      "scheme": "tcp",
+      "bare": "db.test",
+      "qualified": "db.shop.test"
+    },
+    {
+      "container": "shop-one-1",
+      "scheme": "https",
+      "bare": "one.test",
+      "qualified": "one.shop.test"
+    },
+    {
+      "container": "proximo-traefik-1",
+      "scheme": "https",
+      "bare": "traefik.test"
+    },
+    {
+      "container": "shop-docs-2",
+      "path": "/docs",
+      "collision": {
+        "host": "web.shop.test",
+        "served_by": "shop-docs-1"
+      }
+    },
+    {
+      "container": "shop-web-1",
+      "scheme": "https",
+      "bare": "web.test",
+      "qualified": "web.shop.test"
+    },
+    {
+      "container": "shop-web-3",
+      "claimed": "web.test",
+      "warning": "starting (waiting for healthy)"
+    },
+    {
+      "container": "shop-docs-1",
+      "scheme": "https",
+      "bare": "web.test",
+      "qualified": "web.shop.test",
+      "path": "/docs"
+    },
+    {
+      "container": "shop-docs-2",
+      "path": "/docs",
+      "collision": {
+        "host": "web.test",
+        "served_by": "shop-docs-1"
+      }
+    }
+  ]
+}
+-- status --
+Backends=2 | Container=shop-db-1 | Host=db.test | Qualified=db.shop.test | TCPPorts=[5432] | TLSMode=terminate
+Backends=1 | Container=shop-one-1 | Host=one.test | Inspect=true | Qualified=one.shop.test | URL=https://one.test
+Container=proximo-traefik-1 | Host=traefik.test | URL=https://traefik.test
+Collision=true | CollisionOwner=shop-docs-1 | Container=shop-docs-2 | Host=web.shop.test | Note=qualified host web.shop.test withdrawn: shop-docs-1 serves it | Path=/docs
+Backends=2 | Container=shop-web-1 | Host=web.test | InspectNote=inspection off: route balances across replicas | Qualified=web.shop.test | URL=https://web.test
+Container=shop-web-3 | Host=web.test | Note=starting (waiting for healthy)
+Backends=1 | Container=shop-docs-1 | Host=web.test | Path=/docs | Qualified=web.shop.test | URL=https://web.test/docs
+Collision=true | CollisionOwner=shop-docs-1 | Container=shop-docs-2 | Host=web.test | Note=web.test is served by shop-docs-1 and this container has no host left — both are in one project, so give one of them a different proximo.hosts | Path=/docs

@@ -1,0 +1,168 @@
+-- networks --
+connect inspector shop-db-1-net
+connect traefik shop-db-1-net
+connect traefik shop-http-1-net
+connect traefik shop-mq-1-net
+connect traefik work-db-1-net
+disconnect traefik gone-net
+-- certs/dashboard.crt --
+names [traefik.test]
+-- certs/default.pem --
+names []
+-- certs/shop-db.crt --
+names [db.shop.test db.test]
+-- certs/shop-http.crt --
+names [http.shop.test http.test]
+-- certs/shop-mq.crt --
+names [mq.shop.test mq.test]
+-- certs/work-db.crt --
+names [db.work.test]
+-- proximo-dashboard.yml --
+http:
+  routers:
+    proximo-dashboard:
+      entryPoints:
+        - websecure
+      rule: "Host(`traefik.test`)"
+      service: api@internal
+      tls: {}
+    proximo-dashboard-redirect:
+      entryPoints:
+        - web
+      rule: "Host(`traefik.test`)"
+      service: api@internal
+      middlewares:
+        - proximo-dashboard-redirect
+  middlewares:
+    proximo-dashboard-redirect:
+      redirectScheme:
+        scheme: https
+        permanent: false
+-- proximo-route-shop-db.yml --
+tcp:
+  routers:
+    proximo-tcp-shop-db-5432:
+      entryPoints:
+        - websecure
+      rule: "HostSNI(`db.test`) || HostSNI(`db.shop.test`)"
+      service: proximo-tcp-shop-db-5432
+      tls: {}
+  services:
+    proximo-tcp-shop-db-5432:
+      loadBalancer:
+        servers:
+          - address: "shop-db-1:5432"
+-- proximo-route-shop-http.yml --
+http:
+  routers:
+    proximo-shop-http:
+      entryPoints:
+        - websecure
+      rule: "Host(`http.test`) || Host(`http.shop.test`)"
+      service: proximo-shop-http
+      tls: {}
+  services:
+    proximo-shop-http:
+      loadBalancer:
+        servers:
+          - url: "http://shop-http-1:80"
+-- proximo-route-shop-mq.yml --
+tcp:
+  routers:
+    proximo-tcp-shop-mq-8883:
+      entryPoints:
+        - websecure
+      rule: "HostSNI(`mq.test`) || HostSNI(`mq.shop.test`)"
+      service: proximo-tcp-shop-mq-8883
+      tls:
+        passthrough: true
+    proximo-tcp-shop-mq-1883:
+      entryPoints:
+        - websecure
+      rule: "HostSNI(`mq.test`) || HostSNI(`mq.shop.test`)"
+      service: proximo-tcp-shop-mq-1883
+      tls:
+        passthrough: true
+  services:
+    proximo-tcp-shop-mq-8883:
+      loadBalancer:
+        servers:
+          - address: "shop-mq-1:8883"
+    proximo-tcp-shop-mq-1883:
+      loadBalancer:
+        servers:
+          - address: "shop-mq-1:1883"
+-- proximo-route-work-db.yml --
+tcp:
+  routers:
+    proximo-tcp-work-db-5433:
+      entryPoints:
+        - websecure
+      rule: "HostSNI(`db.work.test`)"
+      service: proximo-tcp-work-db-5433
+      tls: {}
+  services:
+    proximo-tcp-work-db-5433:
+      loadBalancer:
+        servers:
+          - address: "work-db-1:5433"
+-- proximo-tls.yml --
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: $DYNAMIC/certs/default.pem
+        keyFile: $DYNAMIC/certs/default-key.pem
+  certificates:
+    - certFile: $DYNAMIC/certs/dashboard.crt
+      keyFile: $DYNAMIC/certs/dashboard.key
+    - certFile: $DYNAMIC/certs/shop-db.crt
+      keyFile: $DYNAMIC/certs/shop-db.key
+    - certFile: $DYNAMIC/certs/shop-http.crt
+      keyFile: $DYNAMIC/certs/shop-http.key
+    - certFile: $DYNAMIC/certs/shop-mq.crt
+      keyFile: $DYNAMIC/certs/shop-mq.key
+    - certFile: $DYNAMIC/certs/work-db.crt
+      keyFile: $DYNAMIC/certs/work-db.key
+-- inventory --
+{
+  "routes": [
+    {
+      "container": "shop-db-1",
+      "scheme": "tcp",
+      "bare": "db.test",
+      "qualified": "db.shop.test"
+    },
+    {
+      "container": "work-db-1",
+      "qualified": "db.work.test",
+      "collision": {
+        "host": "db.test",
+        "served_by": "shop-db-1"
+      }
+    },
+    {
+      "container": "shop-http-1",
+      "scheme": "https",
+      "bare": "http.test",
+      "qualified": "http.shop.test"
+    },
+    {
+      "container": "shop-mq-1",
+      "scheme": "tcp",
+      "bare": "mq.test",
+      "qualified": "mq.shop.test"
+    },
+    {
+      "container": "proximo-traefik-1",
+      "scheme": "https",
+      "bare": "traefik.test"
+    }
+  ]
+}
+-- status --
+Backends=1 | Container=shop-db-1 | Host=db.test | InspectNote=inspection off: a TCP route has no response body to inject into | Qualified=db.shop.test | ShareTCP=true | TCPPorts=[5432] | TLSMode=terminate
+Collision=true | CollisionOwner=shop-db-1 | Container=work-db-1 | Host=db.test | Note=db.test is served by shop-db-1; this container answers at db.work.test | Qualified=db.work.test
+Backends=1 | Container=shop-http-1 | Host=http.test | Qualified=http.shop.test | URL=https://http.test
+Backends=1 | Container=shop-mq-1 | Host=mq.test | Qualified=mq.shop.test | TCPPorts=[8883 1883] | TLSMode=passthrough
+Container=proximo-traefik-1 | Host=traefik.test | URL=https://traefik.test

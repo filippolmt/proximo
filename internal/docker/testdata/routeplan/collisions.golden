@@ -1,0 +1,187 @@
+-- networks --
+connect traefik shop-api-1-net
+connect traefik shop-docs-1-net
+connect traefik shop-loser-1-net
+connect traefik work-api-1-net
+connect traefik zed-net
+disconnect traefik gone-net
+-- certs/dashboard.crt --
+names [traefik.test]
+-- certs/default.pem --
+names []
+-- certs/shop-api.crt --
+names [api.shop.test api.test]
+-- certs/shop-docs.crt --
+names [api.shop.test api.test]
+-- certs/work-api.crt --
+names [only.test only.work.test]
+-- certs/zed.crt --
+names [api.work.test]
+-- proximo-dashboard.yml --
+http:
+  routers:
+    proximo-dashboard:
+      entryPoints:
+        - websecure
+      rule: "Host(`traefik.test`)"
+      service: api@internal
+      tls: {}
+    proximo-dashboard-redirect:
+      entryPoints:
+        - web
+      rule: "Host(`traefik.test`)"
+      service: api@internal
+      middlewares:
+        - proximo-dashboard-redirect
+  middlewares:
+    proximo-dashboard-redirect:
+      redirectScheme:
+        scheme: https
+        permanent: false
+-- proximo-route-shop-api.yml --
+http:
+  routers:
+    proximo-shop-api:
+      entryPoints:
+        - websecure
+      rule: "Host(`api.test`) || Host(`api.shop.test`)"
+      service: proximo-shop-api
+      tls: {}
+  services:
+    proximo-shop-api:
+      loadBalancer:
+        servers:
+          - url: "http://shop-api-1:81"
+-- proximo-route-shop-docs.yml --
+http:
+  routers:
+    proximo-shop-docs:
+      entryPoints:
+        - websecure
+      rule: "(Host(`api.test`) || Host(`api.shop.test`)) && PathPrefix(`/docs`)"
+      priority: 5
+      service: proximo-shop-docs
+      tls: {}
+  services:
+    proximo-shop-docs:
+      loadBalancer:
+        servers:
+          - url: "http://shop-docs-1:80"
+-- proximo-route-work-api.yml --
+http:
+  routers:
+    proximo-work-api:
+      entryPoints:
+        - websecure
+      rule: "Host(`only.test`) || Host(`only.work.test`)"
+      service: proximo-work-api
+      tls: {}
+  services:
+    proximo-work-api:
+      loadBalancer:
+        servers:
+          - url: "http://work-api-1:80"
+-- proximo-route-zed.yml --
+http:
+  routers:
+    proximo-zed:
+      entryPoints:
+        - websecure
+      rule: "Host(`api.work.test`)"
+      service: proximo-zed
+      tls: {}
+  services:
+    proximo-zed:
+      loadBalancer:
+        servers:
+          - url: "http://zed:80"
+-- proximo-tls.yml --
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: $DYNAMIC/certs/default.pem
+        keyFile: $DYNAMIC/certs/default-key.pem
+  certificates:
+    - certFile: $DYNAMIC/certs/dashboard.crt
+      keyFile: $DYNAMIC/certs/dashboard.key
+    - certFile: $DYNAMIC/certs/shop-api.crt
+      keyFile: $DYNAMIC/certs/shop-api.key
+    - certFile: $DYNAMIC/certs/shop-docs.crt
+      keyFile: $DYNAMIC/certs/shop-docs.key
+    - certFile: $DYNAMIC/certs/work-api.crt
+      keyFile: $DYNAMIC/certs/work-api.key
+    - certFile: $DYNAMIC/certs/zed.crt
+      keyFile: $DYNAMIC/certs/zed.key
+-- inventory --
+{
+  "routes": [
+    {
+      "container": "shop-loser-1",
+      "collision": {
+        "host": "api.shop.test",
+        "served_by": "shop-api-1"
+      }
+    },
+    {
+      "container": "shop-api-1",
+      "scheme": "https",
+      "bare": "api.test",
+      "qualified": "api.shop.test"
+    },
+    {
+      "container": "shop-loser-1",
+      "collision": {
+        "host": "api.test",
+        "served_by": "shop-api-1"
+      }
+    },
+    {
+      "container": "work-api-1",
+      "collision": {
+        "host": "api.test",
+        "served_by": "shop-api-1"
+      }
+    },
+    {
+      "container": "shop-docs-1",
+      "scheme": "https",
+      "bare": "api.test",
+      "qualified": "api.shop.test",
+      "path": "/docs"
+    },
+    {
+      "container": "work-api-1",
+      "collision": {
+        "host": "api.work.test",
+        "served_by": "zed"
+      }
+    },
+    {
+      "container": "zed",
+      "scheme": "https",
+      "bare": "api.work.test"
+    },
+    {
+      "container": "work-api-1",
+      "scheme": "https",
+      "bare": "only.test",
+      "qualified": "only.work.test"
+    },
+    {
+      "container": "proximo-traefik-1",
+      "scheme": "https",
+      "bare": "traefik.test"
+    }
+  ]
+}
+-- status --
+Collision=true | CollisionOwner=shop-api-1 | Container=shop-loser-1 | Host=api.shop.test | Note=qualified host api.shop.test withdrawn: shop-api-1 serves it
+Backends=1 | Container=shop-api-1 | Host=api.test | Qualified=api.shop.test | URL=https://api.test
+Collision=true | CollisionOwner=shop-api-1 | Container=shop-loser-1 | Host=api.test | Note=api.test is served by shop-api-1 and this container has no host left — both are in one project, so give one of them a different proximo.hosts
+Collision=true | CollisionOwner=shop-api-1 | Container=work-api-1 | Host=api.test | Note=api.test is served by shop-api-1; this container keeps its other hosts
+Backends=1 | Container=shop-docs-1 | Host=api.test | Path=/docs | Qualified=api.shop.test | URL=https://api.test/docs
+Collision=true | CollisionOwner=zed | Container=work-api-1 | Host=api.work.test | Note=qualified host api.work.test withdrawn: zed serves it
+Backends=1 | Container=zed | Host=api.work.test | URL=https://api.work.test
+Backends=1 | Container=work-api-1 | Host=only.test | Qualified=only.work.test | URL=https://only.test
+Container=proximo-traefik-1 | Host=traefik.test | URL=https://traefik.test
