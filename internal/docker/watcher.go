@@ -37,6 +37,9 @@ const (
 	// container.
 	networkLabel = "traefik.docker.network"
 
+	// bridgeNetwork is Docker's default network, joined by a container that names none.
+	bridgeNetwork = "bridge"
+
 	// composeProjectLabel and ComposeServiceLabel carry the Project a container
 	// belongs to. The project name is the route's Namespace (the label inserted
 	// into the qualified host); the service name, with it, names the route's
@@ -159,7 +162,8 @@ type routedContainer struct {
 	mw       middlewareSet     // curated proximo middlewares (auth/cors/headers) attached to the router
 	tcpPorts []int             // TCP backend ports (proximo.tcp.port/.ports); non-empty makes the container TCP-routed instead of HTTP
 	tcpTLS   string            // TCP TLS mode: tcpTLSTerminate (default) or tcpTLSPassthrough (only meaningful when tcpPorts is set)
-	servers  []string          // backend container names for the load balancer; read via backends(), never directly (nil means the single backend rc.name; >1 => round-robin replicas)
+	addr     string            // the container's address on Docker's default bridge when that is how it is reached; "" when its name resolves. Read via backend()
+	servers  []string          // backend hosts for the load balancer; read via backends(), never directly (nil means the single backend rc.backend(); >1 => round-robin replicas)
 	ns       string            // Namespace: the Compose project name (see namespaceOf); "" outside a project
 	service  string            // Compose service name; with ns it names the route's files (see safeBase)
 	qual     map[string]string // declared host -> the qualified host derived from it; nil when there is no Namespace. Written once by qualifyHosts and never mutated after.
@@ -244,15 +248,24 @@ func (rc routedContainer) nativeClaims() routedContainer {
 // HTTP-only concepts that do not apply to it.
 func (rc routedContainer) isTCP() bool { return len(rc.tcpPorts) > 0 }
 
-// backends returns the backend container names for rc's load balancer: the
+// backend is the host the container is reached at: its name, or its address on
+// the default bridge.
+func (rc routedContainer) backend() string {
+	if rc.addr != "" {
+		return rc.addr
+	}
+	return rc.name
+}
+
+// backends returns the backend hosts for rc's load balancer: the
 // merged replica set when resolveRoutes grouped several containers under
-// this route, or just rc.name for a lone container. A single backend renders
+// this route, or just rc.backend() for a lone container. A single backend renders
 // identically to the pre-replica model.
 func (rc routedContainer) backends() []string {
 	if len(rc.servers) > 0 {
 		return rc.servers
 	}
-	return []string{rc.name}
+	return []string{rc.backend()}
 }
 
 // dockerAPI is the narrow slice of the Docker client the watcher depends on —
@@ -675,6 +688,7 @@ func classify(ctx context.Context, inspect inspector, c container.Summary, tld s
 	info := classifyInfo{invalidHosts: invalid}
 	rc := routedContainer{
 		name:     primaryName(c),
+		addr:     bridgeAddr(c),
 		id:       c.ID,
 		hosts:    hosts,
 		proximo:  proximo,
@@ -1605,7 +1619,7 @@ type hostCollision struct {
 // replicaKey identifies containers that back the same logical service — same
 // hosts, port (HTTP or TCP), path, middlewares, redirect and TLS mode — so they
 // can be merged into one round-robin route. It is the rendered router config with
-// the backend identity (name/safe/servers) neutralized: two containers are
+// the backend identity (name/addr/safe/servers) neutralized: two containers are
 // replicas exactly when they would produce byte-identical routers except for the
 // backend server. Deriving the key from renderRouter keeps it in lockstep with
 // what actually affects a route, so any field rendered into the router config can
@@ -1615,6 +1629,7 @@ type hostCollision struct {
 func replicaKey(rc routedContainer) string {
 	norm := rc
 	norm.name = "\x00"
+	norm.addr = ""
 	norm.safe = "\x00"
 	norm.servers = nil
 	// Host order must not affect replica identity: two containers listing the same
@@ -1713,14 +1728,14 @@ func resolveRoutes(routed []routedContainer) routeResolution {
 		if !rc.proximo || rc.path != "" || len(rc.hosts) == 0 {
 			g := rc
 			if rc.proximo {
-				g.servers = []string{rc.name}
+				g.servers = []string{rc.backend()}
 			}
 			groups = append(groups, &g)
 			continue
 		}
 		key := replicaKey(rc)
 		if g, ok := byKey[key]; ok {
-			g.servers = append(g.servers, rc.name)
+			g.servers = append(g.servers, rc.backend())
 			// A replica set is shared as one route: the peer names point at the
 			// service, so it is shared when any replica asks.
 			g.share = g.share || rc.share
@@ -1728,7 +1743,7 @@ func resolveRoutes(routed []routedContainer) routeResolution {
 			continue
 		}
 		g := rc
-		g.servers = []string{rc.name}
+		g.servers = []string{rc.backend()}
 		byKey[key] = &g
 		groups = append(groups, &g)
 	}
@@ -1847,7 +1862,8 @@ func (rc routedContainer) collisionNote(h, owner string, nativeRule bool, left [
 }
 
 // targetNetworks returns the network IDs Traefik must join to reach a backend,
-// honoring the traefik.docker.network label for multi-network containers.
+// honoring the traefik.docker.network label for multi-network containers. The
+// default bridge is joined only for a container with no other network.
 func targetNetworks(c container.Summary) []string {
 	if c.NetworkSettings == nil {
 		return nil
@@ -1864,19 +1880,37 @@ func targetNetworks(c container.Summary) []string {
 		}
 		ids = append(ids, ep.NetworkID)
 	}
+	if ep, ok := c.NetworkSettings.Networks[bridgeNetwork]; ok && len(ids) == 0 {
+		return []string{ep.NetworkID}
+	}
 	return ids
+}
+
+// bridgeAddr is the container's address on Docker's default bridge when
+// targetNetworks reaches it there, "" otherwise: Docker resolves no container
+// name on that network. A restart can change the address, and raises the event
+// that rewrites the router.
+func bridgeAddr(c container.Summary) string {
+	if c.NetworkSettings == nil {
+		return ""
+	}
+	ep, ok := c.NetworkSettings.Networks[bridgeNetwork]
+	if !ok || !ep.IPAddress.IsValid() || !slices.Contains(targetNetworks(c), ep.NetworkID) {
+		return ""
+	}
+	return ep.IPAddress.String()
 }
 
 func isUnroutableNetwork(name string) bool {
 	switch name {
-	case "bridge", "host", "none":
+	case bridgeNetwork, "host", "none":
 		return true
 	}
 	return false
 }
 
 func isStackNetwork(name string) bool {
-	if isUnroutableNetwork(name) {
+	if name != bridgeNetwork && isUnroutableNetwork(name) {
 		return true
 	}
 	return strings.HasPrefix(name, "proximo_") || name == "proximo"

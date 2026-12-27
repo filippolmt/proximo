@@ -641,6 +641,10 @@ labels:
   - "traefik.docker.network=<network>"
 ```
 
+A container that names no network, such as a plain `docker run`, is on Docker's
+default `bridge`. It is routed there by its address, because Docker resolves no
+container name on that network. When it has another network too, that one is used.
+
 ## Calling a route from another container
 
 A Project's container resolves names and trusts certificates on its own: to call

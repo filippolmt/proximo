@@ -8,6 +8,7 @@ import (
 	"errors"
 	"log"
 	"maps"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -671,6 +672,80 @@ func TestReconcileAttachesAndDetaches(t *testing.T) {
 	}
 	if !slices.Equal(f.disconnected, []string{"oldid"}) {
 		t.Errorf("disconnected = %v, want [oldid] (stack network must be kept)", f.disconnected)
+	}
+}
+
+// Docker resolves no container name on the default bridge, so a container with no
+// other network is reached there by its address, and Traefik leaves the bridge
+// with the last such container.
+func TestReconcileReachesAContainerOnTheDefaultBridge(t *testing.T) {
+	app := func(name, ip string, labels map[string]string, nets map[string]string) container.Summary {
+		c := container.Summary{ID: name + "cid", Names: []string{"/" + name}, Labels: labels, NetworkSettings: netSummary(nets)}
+		if ip != "" {
+			c.NetworkSettings.Networks["bridge"].IPAddress = netip.MustParseAddr(ip)
+		}
+		return c
+	}
+	bridge := map[string]string{"bridge": "bridgeid"}
+	both := map[string]string{"bridge": "bridgeid", "appnet": "appid"}
+	traefik := func(nets map[string]string) container.Summary {
+		return container.Summary{ID: "traefikcid", Labels: map[string]string{RoleLabel: "traefik"}, NetworkSettings: netSummary(nets)}
+	}
+	http := map[string]string{proximoHostsLabel: "app.test", proximoPortLabel: "8080"}
+	with := func(k, v string) map[string]string {
+		m := maps.Clone(http)
+		m[k] = v
+		return m
+	}
+	for _, tc := range []struct {
+		name      string
+		apps      []container.Summary
+		connected []string
+		want      []string
+	}{
+		{"http", []container.Summary{app("app", "172.17.0.5", http, bridge)}, []string{"bridgeid"}, []string{`"http://172.17.0.5:8080"`}},
+		{"replicas", []container.Summary{app("a", "172.17.0.5", http, bridge), app("b", "172.17.0.6", http, bridge)}, []string{"bridgeid"},
+			[]string{`"http://172.17.0.5:8080"`, `"http://172.17.0.6:8080"`}},
+		{"inspected", []container.Summary{app("app", "172.17.0.5", with(proximoInspectLabel, "true"), bridge)}, []string{"bridgeid"}, []string{`"http://172.17.0.5:8080"`}},
+		{"tcp", []container.Summary{app("app", "172.17.0.5", map[string]string{proximoHostsLabel: "app.test", proximoTCPPortLabel: "5432"}, bridge)},
+			[]string{"bridgeid"}, []string{`"172.17.0.5:5432"`}},
+		{"another network too", []container.Summary{app("app", "172.17.0.5", http, both)}, []string{"appid"}, []string{`"http://app:8080"`}},
+		{"bridge asked for", []container.Summary{app("app", "172.17.0.5", with(networkLabel, "bridge"), both)}, []string{"bridgeid"}, []string{`"http://172.17.0.5:8080"`}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newFakeDocker()
+			f.containers = append([]container.Summary{traefik(map[string]string{"proximo_default": "stacknet"})}, tc.apps...)
+			w := plainWatcher(t, f)
+			if err := w.reconcile(context.Background()); err != nil {
+				t.Fatal(err)
+			}
+			if !slices.Equal(f.connected, tc.connected) {
+				t.Errorf("connected = %v, want %v", f.connected, tc.connected)
+			}
+			var written strings.Builder
+			files, _ := filepath.Glob(filepath.Join(w.dynamicDir, routerFilePrefix+"*.yml"))
+			for _, file := range files {
+				b, err := os.ReadFile(file)
+				if err != nil {
+					t.Fatal(err)
+				}
+				written.Write(b)
+			}
+			for _, want := range tc.want {
+				if !strings.Contains(written.String(), want) {
+					t.Errorf("no backend %s in:\n%s", want, written.String())
+				}
+			}
+		})
+	}
+
+	f := newFakeDocker()
+	f.containers = []container.Summary{traefik(map[string]string{"proximo_default": "stacknet", "bridge": "bridgeid"})}
+	if err := plainWatcher(t, f).reconcile(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(f.disconnected, []string{"bridgeid"}) {
+		t.Errorf("disconnected = %v, want [bridgeid]", f.disconnected)
 	}
 }
 
