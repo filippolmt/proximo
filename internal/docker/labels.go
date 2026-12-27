@@ -64,7 +64,7 @@ var pathPrefixRe = regexp.MustCompile(`^/[A-Za-z0-9._~%!$&'()*+,;=:@/-]*$`)
 
 // isRouted reports whether a container opted in to routing — via proximo labels
 // (non-empty proximo.hosts and not proximo.enable=false) or the native Traefik
-// label (traefik.enable=true) — and is neither part of the proximo stack nor a
+// label (traefik.enable) — and is neither part of the proximo stack nor a
 // one-off. Incidents use isRoutedLabels, so a one-off that dies is still recorded.
 func isRouted(c container.Summary) bool {
 	return isRoutedLabels(c.Labels) && !IsOneOff(c.Labels)
@@ -92,7 +92,7 @@ func isRoutedLabels(labels map[string]string) bool {
 	if isProximoRoute(labels) {
 		return true
 	}
-	return strings.EqualFold(labels[enableLabel], "true")
+	return isNativeRoute(labels)
 }
 
 // isProximoRoute reports whether a container opts in via a non-empty, enabled
@@ -102,12 +102,10 @@ func isProximoRoute(labels map[string]string) bool {
 }
 
 // classifyHosts is the single source of truth for a container's host-based
-// routing decision, shared by the watcher (buildRouted) and `proximo status`
-// (Routes) — both via classify — so the two never disagree. It returns the
-// hostnames to route,
-// whether routing is via proximo.hosts (vs native traefik.* rules), and any
-// invalid proximo.hosts entries for the caller to log. Empty hosts means no
-// host-based route. Port resolution is intentionally left to the watcher.
+// routing decision, taken once per plan via classify. It returns the hostnames
+// to route, whether routing is via proximo.hosts (vs native traefik.* rules), and any
+// invalid proximo.hosts entries to warn about. Empty hosts means no
+// host-based route. classify resolves the port.
 func classifyHosts(labels map[string]string) (hosts []string, proximo bool, invalid []string) {
 	if _, isStack := labels[RoleLabel]; isStack {
 		return nil, false, nil
@@ -116,7 +114,7 @@ func classifyHosts(labels map[string]string) (hosts []string, proximo bool, inva
 	if len(valid) > 0 && isProximoEnabled(labels) {
 		return valid, true, invalid
 	}
-	if strings.EqualFold(labels[enableLabel], "true") {
+	if isNativeRoute(labels) {
 		return hostsFromLabels(labels), false, invalid
 	}
 	return nil, false, invalid
@@ -130,13 +128,15 @@ func proximoHosts(labels map[string]string) []string {
 }
 
 // splitHosts splits a comma-separated host list into valid and invalid entries.
-// Whitespace is trimmed and empty entries are dropped.
+// Whitespace is trimmed and empty entries are dropped. Traefik matches hosts in
+// any case, so a valid one is lowercased here, once for every reader, and listed
+// once.
 func splitHosts(raw string) (valid, invalid []string) {
 	for _, h := range splitCommaTrim(raw) {
-		if hostnameRe.MatchString(h) {
-			valid = append(valid, h)
-		} else {
+		if !hostnameRe.MatchString(h) {
 			invalid = append(invalid, h)
+		} else if h = strings.ToLower(h); !slices.Contains(valid, h) {
+			valid = append(valid, h)
 		}
 	}
 	return valid, invalid
@@ -314,27 +314,17 @@ func parseTCPTLSMode(labels map[string]string) (mode string, invalid string) {
 	}
 }
 
-// hostsFromLabels extracts the Host(...) values from a container's Traefik
-// router rule labels.
+// hostsFromLabels returns the hosts a container's native HTTP rules serve.
 func hostsFromLabels(labels map[string]string) []string {
-	var hosts []string
-	for k, v := range labels {
-		if strings.HasPrefix(k, "traefik.http.routers.") && strings.HasSuffix(k, ".rule") {
-			hosts = append(hosts, hostsOfRule(v)...)
-		}
-	}
-	// Two routers may name one host, and a map has no order.
-	slices.Sort(hosts)
-	return slices.Compact(hosts)
+	return readNative(labels).routerHosts("http.routers")
 }
 
-// hostsOfRule returns the hosts a Traefik rule names.
-func hostsOfRule(rule string) []string {
-	var hosts []string
-	for _, m := range hostRuleRe.FindAllStringSubmatch(rule, -1) {
-		hosts = append(hosts, m[1])
-	}
-	return hosts
+// reservedSNI returns the dashboard's host when a native TCP rule names it. The
+// dashboard keeps answering there: on one entrypoint Traefik gives a host to its
+// HTTP router whatever a TCP router's rule or priority says. So it is reported
+// for the developer alone, and proximo reads no other host of a native TCP rule.
+func reservedSNI(labels map[string]string, tld string) []string {
+	return slices.DeleteFunc(readNative(labels).routerHosts("tcp.routers"), func(h string) bool { return !IsDashboardHost(h, tld) })
 }
 
 // safeBase names a route for its files and router id. Inside a Compose project

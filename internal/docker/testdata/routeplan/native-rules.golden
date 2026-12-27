@@ -1,0 +1,204 @@
+-- networks --
+connect traefik guarded-net
+connect traefik native-net
+connect traefik shop-both-1-net
+connect traefik shop-claims-1-net
+connect traefik shop-rival-1-net
+disconnect traefik gone-net
+-- certs/dashboard.crt --
+names [traefik.test]
+-- certs/default.pem --
+names []
+-- certs/deny-guarded-id.crt --
+names [guarded.test]
+-- certs/native-shop-both-1-.crt --
+names [both.test]
+-- certs/native.crt --
+names [native.test]
+-- certs/shop-both.crt --
+names [both.shop.test mine.shop.test mine.test]
+-- certs/shop-claims.crt --
+names [guarded.shop.test]
+-- certs/shop-rival.crt --
+names [native.shop.test rival.shop.test rival.test]
+-- proximo-dashboard.yml --
+http:
+  routers:
+    proximo-dashboard:
+      entryPoints:
+        - websecure
+      rule: "Host(`traefik.test`)"
+      service: api@internal
+      tls: {}
+    proximo-dashboard-redirect:
+      entryPoints:
+        - web
+      rule: "Host(`traefik.test`)"
+      service: api@internal
+      middlewares:
+        - proximo-dashboard-redirect
+  middlewares:
+    proximo-dashboard-redirect:
+      redirectScheme:
+        scheme: https
+        permanent: false
+-- proximo-route-deny-guarded-id.yml --
+http:
+  routers:
+    proximo-deny-guarded-id-0-web:
+      entryPoints:
+        - web
+      rule: "Host(`guarded.test`)"
+      priority: 21
+      service: noop@internal
+      middlewares:
+        - proximo-deny-guarded-id
+    proximo-deny-guarded-id-0-websecure:
+      entryPoints:
+        - websecure
+      rule: "Host(`guarded.test`)"
+      priority: 21
+      service: noop@internal
+      middlewares:
+        - proximo-deny-guarded-id
+      tls: {}
+  middlewares:
+    proximo-deny-guarded-id:
+      ipAllowList:
+        sourceRange:
+          - 255.255.255.255/32
+-- proximo-route-shop-both.yml --
+http:
+  routers:
+    proximo-shop-both:
+      entryPoints:
+        - websecure
+      rule: "Host(`mine.test`) || Host(`both.shop.test`) || Host(`mine.shop.test`)"
+      service: proximo-shop-both
+      tls: {}
+  services:
+    proximo-shop-both:
+      loadBalancer:
+        servers:
+          - url: "http://shop-both-1:80"
+-- proximo-route-shop-claims.yml --
+http:
+  routers:
+    proximo-shop-claims:
+      entryPoints:
+        - websecure
+      rule: "Host(`guarded.shop.test`)"
+      service: proximo-shop-claims
+      tls: {}
+  services:
+    proximo-shop-claims:
+      loadBalancer:
+        servers:
+          - url: "http://shop-claims-1:80"
+-- proximo-route-shop-rival.yml --
+http:
+  routers:
+    proximo-shop-rival:
+      entryPoints:
+        - websecure
+      rule: "Host(`rival.test`) || Host(`native.shop.test`) || Host(`rival.shop.test`)"
+      service: proximo-shop-rival
+      tls: {}
+  services:
+    proximo-shop-rival:
+      loadBalancer:
+        servers:
+          - url: "http://shop-rival-1:80"
+-- proximo-tls.yml --
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: $DYNAMIC/certs/default.pem
+        keyFile: $DYNAMIC/certs/default-key.pem
+  certificates:
+    - certFile: $DYNAMIC/certs/dashboard.crt
+      keyFile: $DYNAMIC/certs/dashboard.key
+    - certFile: $DYNAMIC/certs/deny-guarded-id.crt
+      keyFile: $DYNAMIC/certs/deny-guarded-id.key
+    - certFile: $DYNAMIC/certs/native.crt
+      keyFile: $DYNAMIC/certs/native.key
+    - certFile: $DYNAMIC/certs/native-shop-both-1-.crt
+      keyFile: $DYNAMIC/certs/native-shop-both-1-.key
+    - certFile: $DYNAMIC/certs/shop-both.crt
+      keyFile: $DYNAMIC/certs/shop-both.key
+    - certFile: $DYNAMIC/certs/shop-claims.crt
+      keyFile: $DYNAMIC/certs/shop-claims.key
+    - certFile: $DYNAMIC/certs/shop-rival.crt
+      keyFile: $DYNAMIC/certs/shop-rival.key
+-- inventory --
+{
+  "routes": [
+    {
+      "container": "shop-both-1",
+      "qualified": "both.shop.test",
+      "collision": {
+        "host": "both.test",
+        "served_by": "shop-both-1"
+      }
+    },
+    {
+      "container": "shop-both-1",
+      "scheme": "https",
+      "bare": "both.test"
+    },
+    {
+      "container": "guarded",
+      "claimed": "guarded.test",
+      "warning": "the traefik.* rule for guarded.test is blocked — proximo.auth does not apply to it; route it with proximo.hosts, or remove proximo.auth to serve it without authentication"
+    },
+    {
+      "container": "shop-claims-1",
+      "qualified": "guarded.shop.test",
+      "collision": {
+        "host": "guarded.test",
+        "served_by": "guarded"
+      }
+    },
+    {
+      "container": "shop-both-1",
+      "scheme": "https",
+      "bare": "mine.test",
+      "qualified": "mine.shop.test"
+    },
+    {
+      "container": "native",
+      "scheme": "https",
+      "bare": "native.test"
+    },
+    {
+      "container": "shop-rival-1",
+      "qualified": "native.shop.test",
+      "collision": {
+        "host": "native.test",
+        "served_by": "native"
+      }
+    },
+    {
+      "container": "shop-rival-1",
+      "scheme": "https",
+      "bare": "rival.test",
+      "qualified": "rival.shop.test"
+    },
+    {
+      "container": "proximo-traefik-1",
+      "scheme": "https",
+      "bare": "traefik.test"
+    }
+  ]
+}
+-- status --
+Collision=true | CollisionOwner=shop-both-1 | Container=shop-both-1 | Host=both.test | Note=both.test is also matched by a traefik.* rule on this container; proximo withdrew its own router — use one scheme per host | Qualified=both.shop.test
+Container=shop-both-1 | Host=both.test | URL=https://both.test
+Container=guarded | Host=guarded.test | Note=the traefik.* rule for guarded.test is blocked — proximo.auth does not apply to it; route it with proximo.hosts, or remove proximo.auth to serve it without authentication
+Collision=true | CollisionOwner=guarded | Container=shop-claims-1 | Host=guarded.test | Note=guarded.test is matched by a traefik.* rule on guarded; proximo withdrew its router | Qualified=guarded.shop.test
+Backends=1 | Container=shop-both-1 | Host=mine.test | Qualified=mine.shop.test | URL=https://mine.test
+Backends=1 | Container=native | Host=native.test | URL=https://native.test
+Collision=true | CollisionOwner=native | Container=shop-rival-1 | Host=native.test | Note=native.test is matched by a traefik.* rule on native; proximo withdrew its router | Qualified=native.shop.test
+Backends=1 | Container=shop-rival-1 | Host=rival.test | Qualified=rival.shop.test | URL=https://rival.test
+Container=proximo-traefik-1 | Host=traefik.test | URL=https://traefik.test

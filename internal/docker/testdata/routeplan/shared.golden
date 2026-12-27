@@ -1,0 +1,248 @@
+-- networks --
+connect traefik plain-net
+connect traefik shop-api-1-net
+connect traefik shop-db-1-net
+connect traefik shop-web-1-net
+connect traefik shop-web-2-net
+connect traefik work-api-1-net
+disconnect traefik gone-net
+-- certs/dashboard.crt --
+names [traefik.test]
+-- certs/default.pem --
+names []
+-- certs/plain.crt --
+names [plain.test]
+-- certs/shop-api.crt --
+names [api.example.com api.shop.test api.test]
+-- certs/shop-api.peer.pem --
+names [api.studio-01.mesh.internal api.shop.studio-01.mesh.internal]
+-- certs/shop-db.crt --
+names [db.shop.test db.test]
+-- certs/shop-web.crt --
+names [web.shop.test web.test]
+-- certs/shop-web.peer.pem --
+names [web.studio-01.mesh.internal web.shop.studio-01.mesh.internal]
+-- certs/work-api.crt --
+names [api.work.test]
+-- certs/work-api.peer.pem --
+names [api.work.studio-01.mesh.internal]
+-- proximo-dashboard.yml --
+http:
+  routers:
+    proximo-dashboard:
+      entryPoints:
+        - websecure
+      rule: "Host(`traefik.test`)"
+      service: api@internal
+      tls: {}
+    proximo-dashboard-redirect:
+      entryPoints:
+        - web
+      rule: "Host(`traefik.test`)"
+      service: api@internal
+      middlewares:
+        - proximo-dashboard-redirect
+  middlewares:
+    proximo-dashboard-redirect:
+      redirectScheme:
+        scheme: https
+        permanent: false
+-- proximo-route-plain.yml --
+http:
+  routers:
+    proximo-plain:
+      entryPoints:
+        - websecure
+      rule: "Host(`plain.test`)"
+      service: proximo-plain
+      tls: {}
+  services:
+    proximo-plain:
+      loadBalancer:
+        servers:
+          - url: "http://plain:80"
+-- proximo-route-shop-api.yml --
+http:
+  routers:
+    proximo-shop-api:
+      entryPoints:
+        - websecure
+      rule: "Host(`api.test`) || Host(`api.example.com`) || Host(`api.shop.test`)"
+      service: proximo-shop-api
+      tls: {}
+    proximo-shop-api-redirect:
+      entryPoints:
+        - web
+      rule: "Host(`api.test`) || Host(`api.example.com`) || Host(`api.shop.test`)"
+      service: proximo-shop-api
+      middlewares:
+        - proximo-shop-api-redirect
+    proximo-shop-api-peer:
+      entryPoints:
+        - websecure
+      rule: "Host(`api.studio-01.mesh.internal`) || Host(`api.shop.studio-01.mesh.internal`)"
+      service: proximo-shop-api
+      tls: {}
+    proximo-shop-api-peer-redirect:
+      entryPoints:
+        - web
+      rule: "Host(`api.studio-01.mesh.internal`) || Host(`api.shop.studio-01.mesh.internal`)"
+      service: proximo-shop-api
+      middlewares:
+        - proximo-shop-api-redirect
+  middlewares:
+    proximo-shop-api-redirect:
+      redirectScheme:
+        scheme: https
+        permanent: false
+  services:
+    proximo-shop-api:
+      loadBalancer:
+        servers:
+          - url: "http://shop-api-1:80"
+-- proximo-route-shop-db.yml --
+tcp:
+  routers:
+    proximo-tcp-shop-db-5432:
+      entryPoints:
+        - websecure
+      rule: "HostSNI(`db.test`) || HostSNI(`db.shop.test`)"
+      service: proximo-tcp-shop-db-5432
+      tls: {}
+  services:
+    proximo-tcp-shop-db-5432:
+      loadBalancer:
+        servers:
+          - address: "shop-db-1:5432"
+-- proximo-route-shop-web.yml --
+http:
+  routers:
+    proximo-shop-web:
+      entryPoints:
+        - websecure
+      rule: "Host(`web.test`) || Host(`web.shop.test`)"
+      service: proximo-shop-web
+      tls: {}
+    proximo-shop-web-peer:
+      entryPoints:
+        - websecure
+      rule: "Host(`web.studio-01.mesh.internal`) || Host(`web.shop.studio-01.mesh.internal`)"
+      service: proximo-shop-web
+      tls: {}
+  services:
+    proximo-shop-web:
+      loadBalancer:
+        servers:
+          - url: "http://shop-web-1:80"
+          - url: "http://shop-web-2:80"
+-- proximo-route-work-api.yml --
+http:
+  routers:
+    proximo-work-api:
+      entryPoints:
+        - websecure
+      rule: "Host(`api.work.test`)"
+      service: proximo-work-api
+      tls: {}
+    proximo-work-api-peer:
+      entryPoints:
+        - websecure
+      rule: "Host(`api.work.studio-01.mesh.internal`)"
+      service: proximo-work-api
+      tls: {}
+  services:
+    proximo-work-api:
+      loadBalancer:
+        servers:
+          - url: "http://work-api-1:80"
+-- proximo-tls.yml --
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: $DYNAMIC/certs/default.pem
+        keyFile: $DYNAMIC/certs/default-key.pem
+  certificates:
+    - certFile: $DYNAMIC/certs/dashboard.crt
+      keyFile: $DYNAMIC/certs/dashboard.key
+    - certFile: $DYNAMIC/certs/plain.crt
+      keyFile: $DYNAMIC/certs/plain.key
+    - certFile: $DYNAMIC/certs/shop-api.crt
+      keyFile: $DYNAMIC/certs/shop-api.key
+    - certFile: $DYNAMIC/certs/shop-api.peer.pem
+      keyFile: $DYNAMIC/certs/shop-api.peer-key.pem
+    - certFile: $DYNAMIC/certs/shop-db.crt
+      keyFile: $DYNAMIC/certs/shop-db.key
+    - certFile: $DYNAMIC/certs/shop-web.crt
+      keyFile: $DYNAMIC/certs/shop-web.key
+    - certFile: $DYNAMIC/certs/shop-web.peer.pem
+      keyFile: $DYNAMIC/certs/shop-web.peer-key.pem
+    - certFile: $DYNAMIC/certs/work-api.crt
+      keyFile: $DYNAMIC/certs/work-api.key
+    - certFile: $DYNAMIC/certs/work-api.peer.pem
+      keyFile: $DYNAMIC/certs/work-api.peer-key.pem
+-- inventory --
+{
+  "routes": [
+    {
+      "container": "shop-api-1",
+      "scheme": "https",
+      "bare": "api.example.com"
+    },
+    {
+      "container": "shop-api-1",
+      "scheme": "https",
+      "bare": "api.test",
+      "qualified": "api.shop.test",
+      "peer": {
+        "bare": "api.studio-01.mesh.internal",
+        "qualified": "api.shop.studio-01.mesh.internal"
+      }
+    },
+    {
+      "container": "work-api-1",
+      "qualified": "api.work.test",
+      "peer": {
+        "qualified": "api.work.studio-01.mesh.internal"
+      },
+      "collision": {
+        "host": "api.test",
+        "served_by": "shop-api-1"
+      }
+    },
+    {
+      "container": "shop-db-1",
+      "scheme": "tcp",
+      "bare": "db.test",
+      "qualified": "db.shop.test"
+    },
+    {
+      "container": "plain",
+      "scheme": "https",
+      "bare": "plain.test"
+    },
+    {
+      "container": "proximo-traefik-1",
+      "scheme": "https",
+      "bare": "traefik.test"
+    },
+    {
+      "container": "shop-web-1",
+      "scheme": "https",
+      "bare": "web.test",
+      "qualified": "web.shop.test",
+      "peer": {
+        "bare": "web.studio-01.mesh.internal",
+        "qualified": "web.shop.studio-01.mesh.internal"
+      }
+    }
+  ]
+}
+-- status --
+Backends=1 | Container=shop-api-1 | Host=api.example.com | Share=true | ShareOutside=true | URL=https://api.example.com
+Backends=1 | Container=shop-api-1 | Host=api.test | Peer=api.studio-01.mesh.internal | PeerQualified=api.shop.studio-01.mesh.internal | Qualified=api.shop.test | Share=true | URL=https://api.test
+Collision=true | CollisionOwner=shop-api-1 | Container=work-api-1 | Host=api.test | Note=api.test is served by shop-api-1; this container answers at api.work.test | PeerQualified=api.work.studio-01.mesh.internal | Qualified=api.work.test | Share=true
+Backends=1 | Container=shop-db-1 | Host=db.test | Qualified=db.shop.test | ShareTCP=true | TCPPorts=[5432] | TLSMode=terminate
+Backends=1 | Container=plain | Host=plain.test | URL=https://plain.test
+Container=proximo-traefik-1 | Host=traefik.test | URL=https://traefik.test
+Backends=2 | Container=shop-web-1 | Host=web.test | Peer=web.studio-01.mesh.internal | PeerQualified=web.shop.studio-01.mesh.internal | Qualified=web.shop.test | Share=true | URL=https://web.test

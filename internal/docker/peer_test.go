@@ -247,9 +247,9 @@ func TestServedRoutesCarryPeerNames(t *testing.T) {
 	plain := routedContainer{name: "web", safe: "web", hosts: []string{"web.test"}, proximo: true, port: 80}
 	loser := sharedRoute([]string{"api.test"}, "blog")
 	loser.name = "blog-api"
-	db := routedContainer{name: "db", safe: "db", hosts: []string{"db.test"}, proximo: true, tcpPorts: []int{5432}, tcpTLS: tcpTLSTerminate}
+	db := routedContainer{name: "db", safe: "db", hosts: []string{"db.test"}, proximo: true, tcpPorts: []int{5432}, tcpTLS: tcpTLSTerminate, shareTCP: true}
 	res := resolveRoutes([]routedContainer{shared, plain, loser, db})
-	rows := servedRoutes(res, nil, map[string]bool{"db": true}, "test", testPeer)
+	rows := servedRoutes(res, "test", testPeer)
 
 	byKey := map[string]Route{}
 	for _, r := range rows {
@@ -269,7 +269,7 @@ func TestServedRoutesCarryPeerNames(t *testing.T) {
 		t.Errorf("TCP row = %+v, want the ignored label flagged", r)
 	}
 	// Without peer names (a value missing), the label still shows.
-	rows = servedRoutes(res, nil, nil, "test", PeerNames{})
+	rows = servedRoutes(res, "test", PeerNames{})
 	for _, r := range rows {
 		if r.Container == "api" && (!r.Share || r.Peer != "") {
 			t.Errorf("unserved shared row = %+v", r)

@@ -621,8 +621,16 @@ func contestedHostWarning(ctx context.Context, host string) string {
 	if err != nil {
 		return ""
 	}
+	return contestedHostNote(host, cfg.TLD, routes)
+}
+
+func contestedHostNote(host, tld string, routes []docker.Route) string {
 	for _, rt := range routes {
-		if rt.Host == host && rt.Collision {
+		if strings.EqualFold(rt.Host, host) && rt.Collision {
+			if docker.IsDashboardHost(host, tld) {
+				return fmt.Sprintf("%s%s is reserved for the Traefik dashboard, and a container claims it too. `proximo status` lists the hosts that container answers on, if any.",
+					warnPrefix, host)
+			}
 			return fmt.Sprintf("%s%s is claimed by more than one container. Ask on the qualified host instead — it is the name a collision cannot move — and see `proximo status`.",
 				warnPrefix, host)
 		}

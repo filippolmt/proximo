@@ -1,0 +1,129 @@
+-- networks --
+connect traefik a-net
+connect traefik guarded-net
+connect traefik shop-web-1-net
+disconnect traefik gone-net
+-- certs/dashboard.crt --
+names [traefik.test]
+-- certs/default.pem --
+names []
+-- certs/shop-web.crt --
+names [traefik.shop.test web.shop.test web.test]
+-- proximo-dashboard.yml --
+http:
+  routers:
+    proximo-dashboard:
+      entryPoints:
+        - websecure
+      rule: "Host(`traefik.test`)"
+      priority: 22
+      service: api@internal
+      tls: {}
+    proximo-dashboard-redirect:
+      entryPoints:
+        - web
+      rule: "Host(`traefik.test`)"
+      priority: 22
+      service: api@internal
+      middlewares:
+        - proximo-dashboard-redirect
+  middlewares:
+    proximo-dashboard-redirect:
+      redirectScheme:
+        scheme: https
+        permanent: false
+-- proximo-route-deny-guarded-id.yml --
+http:
+  routers:
+    proximo-deny-guarded-id-0-web:
+      entryPoints:
+        - web
+      rule: "Host(`traefik.test`)"
+      priority: 21
+      service: noop@internal
+      middlewares:
+        - proximo-deny-guarded-id
+    proximo-deny-guarded-id-0-websecure:
+      entryPoints:
+        - websecure
+      rule: "Host(`traefik.test`)"
+      priority: 21
+      service: noop@internal
+      middlewares:
+        - proximo-deny-guarded-id
+      tls: {}
+  middlewares:
+    proximo-deny-guarded-id:
+      ipAllowList:
+        sourceRange:
+          - 255.255.255.255/32
+-- proximo-route-shop-web.yml --
+http:
+  routers:
+    proximo-shop-web:
+      entryPoints:
+        - websecure
+      rule: "Host(`web.test`) || Host(`traefik.shop.test`) || Host(`web.shop.test`)"
+      service: proximo-shop-web
+      tls: {}
+  services:
+    proximo-shop-web:
+      loadBalancer:
+        servers:
+          - url: "http://shop-web-1:80"
+-- proximo-tls.yml --
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: $DYNAMIC/certs/default.pem
+        keyFile: $DYNAMIC/certs/default-key.pem
+  certificates:
+    - certFile: $DYNAMIC/certs/dashboard.crt
+      keyFile: $DYNAMIC/certs/dashboard.key
+    - certFile: $DYNAMIC/certs/shop-web.crt
+      keyFile: $DYNAMIC/certs/shop-web.key
+-- inventory --
+{
+  "routes": [
+    {
+      "container": "a",
+      "collision": {
+        "host": "traefik.test",
+        "served_by": "proximo-traefik-1"
+      }
+    },
+    {
+      "container": "guarded",
+      "collision": {
+        "host": "traefik.test",
+        "served_by": "proximo-traefik-1"
+      }
+    },
+    {
+      "container": "proximo-traefik-1",
+      "scheme": "https",
+      "bare": "traefik.test"
+    },
+    {
+      "container": "shop-web-1",
+      "qualified": "traefik.shop.test",
+      "collision": {
+        "host": "traefik.test",
+        "served_by": "proximo-traefik-1"
+      }
+    },
+    {
+      "container": "shop-web-1",
+      "scheme": "https",
+      "bare": "web.test",
+      "qualified": "web.shop.test"
+    }
+  ]
+}
+-- status --
+Collision=true | CollisionOwner=proximo-traefik-1 | Container=a | Host=traefik.test | Note=traefik.test is reserved for the Traefik dashboard and this container has no host left — give it a different proximo.hosts
+Collision=true | CollisionOwner=proximo-traefik-1 | Container=guarded | Host=traefik.test | Note=traefik.test is reserved for the Traefik dashboard; the traefik.* rule on this container is blocked, because proximo.auth does not apply to it — give it another host
+Container=proximo-traefik-1 | Host=traefik.test | URL=https://traefik.test
+Collision=true | CollisionOwner=proximo-traefik-1 | Container=shop-web-1 | Host=traefik.test | Note=traefik.test is reserved for the Traefik dashboard; this container answers at traefik.shop.test | Qualified=traefik.shop.test
+Backends=1 | Container=shop-web-1 | Host=web.test | Qualified=web.shop.test | URL=https://web.test

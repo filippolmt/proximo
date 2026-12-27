@@ -54,6 +54,7 @@ func TestProximoHosts(t *testing.T) {
 		{"multi with whitespace", "app.test, api.test", []string{"app.test", "api.test"}},
 		{"empty and whitespace entries", "app.test,,  ,api.test", []string{"app.test", "api.test"}},
 		{"absent", "", nil},
+		{"any case, once each", "Web.test, api.test, web.TEST, api.test", []string{"web.test", "api.test"}},
 		{"invalid charset dropped", "ok.test, bad host!, also_bad.test", []string{"ok.test"}},
 	}
 	for _, tt := range tests {
@@ -219,9 +220,8 @@ func TestClassifyNativeNeedsNoInspect(t *testing.T) {
 	}
 }
 
-// TestWatcherAndStatusShareClassify: both the watcher (buildRouted) and status
-// (Routes) delegate to classify, so for the same labels they reach the same
-// decision. The proximo.enable=false + native-rule case (the original skew)
+// TestWatcherAndStatusShareClassify: the one plan behind the watcher and status
+// decides through classify. The proximo.enable=false + native-rule case (the original skew)
 // must resolve to the native host for both, never to the parked proximo host (4.4).
 func TestWatcherAndStatusShareClassify(t *testing.T) {
 	c := makeSummary(map[string]string{
@@ -1196,7 +1196,7 @@ func TestNewWatcherTLDFromEnv(t *testing.T) {
 	if w.tld != "local-dev" {
 		t.Errorf("tld = %q, want local-dev", w.tld)
 	}
-	dr := w.dashboardRoute()
+	dr := dashboardRoute(w.tld)
 	if !slices.Equal(dr.hosts, []string{"traefik.local-dev"}) {
 		t.Errorf("dashboard hosts = %v, want [traefik.local-dev]", dr.hosts)
 	}

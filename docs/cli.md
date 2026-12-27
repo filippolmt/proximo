@@ -84,8 +84,11 @@ until you `install`.
 With the stack up, Traefik's own **dashboard** is always served at
 `https://traefik.<tld>` — read-only and local-only (no `api.insecure`, no extra
 published port, no credentials), trusted by the local CA like every other
-proximo host. `traefik.<tld>` is **reserved** for the stack; do not assign it to
-your own containers.
+proximo host. `traefik.<tld>` is
+[**reserved**](routing.md#proximohosts--opt-in-and-pick-the-hosts) for the stack:
+a container that claims it in `proximo.hosts` does not get it, a native
+`traefik.http.*` rule naming it can still answer there, and `status` reports both
+as a Collision.
 
 `up` shares the convergence path with [`update`](#proximo-update), so it also
 applies any pending update — pulling the stack image pinned to the installed CLI
@@ -202,11 +205,11 @@ takes the old one out and `uninstall` removes it even once the file is gone.
 ## proximo status
 
 List the **effective** routing state — the routes the watcher actually serves,
-not just declared intent. It uses the same classifier the watcher uses, so the
-two never disagree. Hosts come from the `proximo.hosts` label when present,
-otherwise from native Traefik router rules; for a `proximo.hosts` route the
-backend port is resolved the same way the watcher resolves it (explicit
-`proximo.port`, else the single exposed TCP port).
+not just declared intent. It prints the rows of the same
+[route plan](architecture.md#the-watcher) the watcher applies. Hosts come from
+the `proximo.hosts` label when present, otherwise from native Traefik router
+rules; for a `proximo.hosts` route the backend port is `proximo.port`, else the
+single exposed TCP port.
 
 ```sh
 proximo status
@@ -281,7 +284,8 @@ holds no usable credential: it is withheld rather than served open, and the row
 says why without printing the label's value. A `traefik.*` rule on a container
 that carries the label is
 [blocked](routing.md#proximoauth-blocks-the-containers-native-rules) and flagged
-too, one row per host it names.
+too, one row per host it names. So is a `traefik.*` rule Traefik
+[rejects](routing.md#which-native-rules-proximo-reads), with the reason.
 
 A container that carries
 [`proximo.transcript`](routing.md#the-proximo-labels) and no host is in the
@@ -324,7 +328,7 @@ CONTAINER   URL
 shop-api-1  ⚠ not served — the stack's Traefik is not running
 ```
 
-A host a `traefik.*` rule on a proximo container matches is listed as served by
+A host a `traefik.http.*` rule on a proximo container names is listed as served by
 that container, with no qualified host: Traefik's own provider answers it, and
 proximo withdrew its router there, unless the container carries `proximo.auth`,
 which blocks the rule (see
@@ -403,12 +407,13 @@ so such a tool reads the names here rather than from labels.
 - `bare` and `qualified` are **only names the route answers on**; a name it
   claims and does not get is kept apart. A container that lost a
   [Collision](troubleshooting.md#a-host-collision-is-reported) carries the host
-  under `collision`, with the claimant that kept it, and keeps `qualified` when
+  under `collision`, with the claimant that kept it as `served_by` (`""` for
+  the dashboard's host while the stack is down), and keeps `qualified` when
   it still answers there — an entry with neither is a container that lost every
   host it declared. A flagged row (starting, unhealthy, an ambiguous port,
-  no usable `proximo.auth` credential, a native rule `proximo.auth` blocks)
-  carries the host as `claimed` with its `warning`, or the `warning` alone for a
-  blocked rule that names no host; an observed container
+  no usable `proximo.auth` credential, a native rule `proximo.auth` blocks or
+  Traefik rejects) carries the host as `claimed` with its `warning`, or the
+  `warning` alone for a rule that names no host; an observed container
   carries only its `note`.
 - `scheme` is `https` or `tcp` (an [SNI route](routing.md#proximotcpport--route-tcp-services-by-name-sni)),
   on a served entry; `path` is the [`proximo.path`](routing.md#proximopath--split-one-host-across-containers)
@@ -417,7 +422,8 @@ so such a tool reads the names here rather than from labels.
   them, kept apart from the `.test` hosts so a tool pins only the names it means
   to. They are present even before `address` is set — Traefik answers on them —
   though the `PEER` column then warns, because they resolve nowhere yet.
-- **The contract**: a field is omitted when it has no value; fields are only ever
+- **The contract**: a field is omitted when it has no value, except
+  `collision.served_by`, always present in a `collision`; fields are only ever
   added, never renamed or removed. Exit codes and stderr are the table's, and on
   exit 0 stdout is always one JSON document — `{"routes": []}` when nothing is
   exposed. Inspection notes are not part of it.
@@ -614,7 +620,7 @@ question, not information.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--host` | all | Only this host, e.g. `web.test`. An Incident carries no host, so this keeps the Incidents of the services that served that host's requests rather than dropping every one. |
+| `--host` | all | Only this host, e.g. `web.test`, in any case. An Incident carries no host, so this keeps the Incidents of the services that served that host's requests rather than dropping every one. |
 | `--service` | all | Only this Compose service: its Exchanges **and** its Incidents. Qualified (`shop/worker`) or bare when nothing contests it (`worker`); a contested bare name has its candidates reported rather than one of them chosen. |
 | `--since` | `15m` | A duration back from now (`15m`, `2h`) **or** an absolute RFC 3339 instant (`2026-08-31T10:30:00Z`). There is no cursor and no persisted state: an agent knows when it last looked, proximo does not. |
 | `--limit` | `20` | Most recent N Exchanges, and N Incidents. |

@@ -54,7 +54,12 @@ Two containers claiming one host — commonly the same service running from two
 worktrees. proximo **reports** a collision and never resolves one: `proximo status`
 lists the claimants and which of them serves the contested bare host. A collision
 costs a bare host, not a service — every claimant stays reachable at its own
-qualified host, and every other host it declared is untouched.
+qualified host, and every other host it declared is untouched. The exception is
+`traefik.<tld>`, reserved for the stack's dashboard: proximo always refuses a
+`proximo.hosts` claim on it. The container stays reachable at its qualified host
+when it has one, and at its other hosts; otherwise it needs another host. A native
+`traefik.http.*` rule naming it can still answer there, because Traefik serves it
+without proximo: move that rule to another host.
 
 So the fix is a choice, and it is the developer's: stop one claimant, or rename
 its host. Meanwhile, use the qualified host.
@@ -96,10 +101,15 @@ warnings are in the watcher's log, not in `proximo status`.
    `⚠ the traefik.* rule for … is blocked` in `proximo status`: the container
    carries `proximo.auth`, which
    [cannot guard a `traefik.*` rule](https://filippolmt.github.io/proximo/routing.html#proximoauth-blocks-the-containers-native-rules).
-6. **Host taken by another container** — `proximo status` lists it with the
+6. **Native rule rejected** — `⚠ web.test is not served by
+   traefik.http.routers.….rule — Traefik rejects the rule: …` in `proximo status`:
+   part of the rule is invalid, so
+   [Traefik serves none of it](https://filippolmt.github.io/proximo/routing.html#which-native-rules-proximo-reads). Fix
+   what the reason names; `1:18` in it is a line and column of the rule.
+7. **Host taken by another container** — `proximo status` lists it with the
    reason and the winner: see
    [A host collision is reported](https://filippolmt.github.io/proximo/troubleshooting.html#a-host-collision-is-reported).
-7. **Watcher warnings** — anything else (network attach failures, other invalid
+8. **Watcher warnings** — anything else (network attach failures, other invalid
    middleware values) is explained in the watcher log: see
    [Where to read watcher warnings](https://filippolmt.github.io/proximo/troubleshooting.html#where-to-read-watcher-warnings).
 <!-- generated:end -->

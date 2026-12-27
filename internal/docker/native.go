@@ -2,6 +2,9 @@ package docker
 
 import (
 	"fmt"
+	"go/scanner"
+	"go/token"
+	"maps"
 	"math"
 	"slices"
 	"strconv"
@@ -47,9 +50,11 @@ func deniedNatives(cs []container.Summary) []routedContainer {
 		if len(rules) == 0 {
 			continue
 		}
+		// Every rule is blocked, but one Traefik rejects holds no host.
 		var hosts []string
 		for _, r := range rules {
-			hosts = append(hosts, hostsOfRule(r.rule)...)
+			named, _ := ruleHosts("http.routers", r.rule, r.syntax)
+			hosts = append(hosts, named...)
 		}
 		slices.Sort(hosts)
 		hosts = slices.Compact(hosts)
@@ -61,41 +66,45 @@ func deniedNatives(cs []container.Summary) []routedContainer {
 	return out
 }
 
-// traefikRules returns the HTTP rules Traefik's Docker provider serves for a
-// container, read the way Traefik v3.8 reads them: label keys in any case, sorted,
-// the last spelling winning; the default rule for a router that states none; and
-// a router of its own making for a container that declares no router.
-func traefikRules(c container.Summary) []denyRule {
-	keys := make([]string, 0, len(c.Labels))
-	for k := range c.Labels {
-		keys = append(keys, k)
-	}
-	slices.Sort(keys)
+// nativeLabels is a container's traefik.* labels, read the way the Docker
+// provider of Traefik v3.8 reads them: keys in any case, sorted, the last
+// spelling of a key winning.
+type nativeLabels struct {
+	enabled bool // traefik.enable
+	// badRoot: a label root in another case, for which Traefik skips the whole
+	// container. Reading one is still right for a rule to block.
+	badRoot  bool
+	declared map[string]map[string]*nativeRouter // "http.services" -> name; the value is filled in for routers only
+}
 
-	type router struct{ rule, syntax, priority string }
-	var enable string
-	routers := map[string]*router{}
-	declared := map[string]map[string]bool{} // "http.services" -> names
-	for _, k := range keys {
-		v, parts := c.Labels[k], strings.Split(strings.ToLower(k), ".")
-		if strings.EqualFold(k, enableLabel) {
-			enable = v
+// nativeRouter is one router as its labels state it.
+type nativeRouter struct{ rule, syntax, priority string }
+
+func readNative(labels map[string]string) nativeLabels {
+	n := nativeLabels{declared: map[string]map[string]*nativeRouter{}}
+	for _, k := range slices.Sorted(maps.Keys(labels)) {
+		v, lower := labels[k], strings.ToLower(k)
+		parts := strings.Split(lower, ".")
+		if parts[0] != "traefik" {
+			continue
 		}
-		if parts[0] != "traefik" || len(parts) < 4 {
+		if !strings.HasPrefix(k, "traefik") && slices.ContainsFunc(decodedLabels, func(p string) bool { return strings.HasPrefix(lower, p) }) {
+			n.badRoot = true
+		}
+		if lower == enableLabel {
+			n.enabled, _ = strconv.ParseBool(v)
+		}
+		if len(parts) < 4 {
 			continue
 		}
 		kind, name := parts[1]+"."+parts[2], parts[3]
-		if declared[kind] == nil {
-			declared[kind] = map[string]bool{}
+		if n.declared[kind] == nil {
+			n.declared[kind] = map[string]*nativeRouter{}
 		}
-		declared[kind][name] = true
-		if kind != "http.routers" {
-			continue
-		}
-		r := routers[name]
+		r := n.declared[kind][name]
 		if r == nil {
-			r = &router{}
-			routers[name] = r
+			r = &nativeRouter{}
+			n.declared[kind][name] = r
 		}
 		switch strings.Join(parts[4:], ".") {
 		case "rule":
@@ -106,28 +115,157 @@ func traefikRules(c container.Summary) []denyRule {
 			r.priority = v
 		}
 	}
+	return n
+}
+
+// decodedLabels are the prefixes of the labels Traefik decodes: on any other, a
+// root in another case is ignored rather than an error.
+var decodedLabels = []string{"traefik.enable", "traefik.docker.", "traefik.http", "traefik.tcp", "traefik.udp", "traefik.tls.stores.default"}
+
+// isNativeRoute reports whether Traefik's Docker provider takes the container's
+// traefik.* labels.
+func isNativeRoute(labels map[string]string) bool {
+	n := readNative(labels)
+	return n.enabled && !n.badRoot
+}
+
+// routerHosts returns the hosts named by the rules of one kind of router that
+// Traefik accepts, sorted. The host of a rule Traefik derives is left out: it is
+// the container's name, not one anybody asked for.
+func (n nativeLabels) routerHosts(kind string) []string {
+	var hosts []string
+	for _, r := range n.declared[kind] {
+		named, _ := ruleHosts(kind, r.rule, r.syntax)
+		hosts = append(hosts, named...)
+	}
+	// Two routers may name one host, and a map has no order.
+	slices.Sort(hosts)
+	return slices.Compact(hosts)
+}
+
+// rejectedRules says, one note per host, which native rules Traefik rejects and
+// why. A note with no host is for a rule whose hosts cannot be read.
+func rejectedRules(labels map[string]string) []rejectedRule {
+	var out []rejectedRule
+	n := readNative(labels)
+	for _, k := range []struct {
+		kind    string
+		hostsOf func(rule, syntax string) []string
+	}{{"http.routers", hostsOfRule}, {"tcp.routers", sniOfRule}} {
+		for _, name := range slices.Sorted(maps.Keys(n.declared[k.kind])) {
+			r := n.declared[k.kind][name]
+			if r.rule == "" {
+				continue
+			}
+			_, err := ruleHosts(k.kind, r.rule, r.syntax)
+			if err == nil {
+				continue
+			}
+			label := "traefik." + k.kind + "." + name + ".rule"
+			reject := func(host, what string) {
+				note := what + " — Traefik rejects the rule: " + err.Error()
+				// It may quote the label, line breaks included.
+				out = append(out, rejectedRule{host, strings.Map(func(r rune) rune {
+					if unicode.IsPrint(r) {
+						return r
+					}
+					return ' '
+				}, note)})
+			}
+			hosts := k.hostsOf(r.rule, r.syntax)
+			slices.Sort(hosts)
+			for _, h := range slices.Compact(hosts) {
+				reject(h, h+" is not served by "+label)
+			}
+			if len(hosts) == 0 {
+				reject("", label+" serves nothing")
+			}
+		}
+	}
+	return out
+}
+
+// rejectedRule is one host of a rule Traefik rejects, and what to tell the
+// developer about it.
+type rejectedRule struct{ host, note string }
+
+// hostsOfRule returns the hosts a native HTTP rule names, negated ones included,
+// whether or not Traefik accepts the rule: it reads the pieces mayMatch cuts and
+// what a rejected rule meant to serve. ruleHosts is for what is served.
+func hostsOfRule(rule, syntax string) []string {
+	if syntax == "v2" {
+		return matcherHosts(rule, syntax, "Host", "HostHeader")
+	}
+	return matcherHosts(rule, syntax, "Host")
+}
+
+// sniOfRule is hostsOfRule for a native TCP rule.
+func sniOfRule(rule, syntax string) []string { return matcherHosts(rule, syntax, "HostSNI") }
+
+// matcherHosts returns the arguments of the given matchers in a rule. A rule is
+// a Go expression to Traefik, so Go's scanner reads its strings and spacing; no
+// parser, because a piece of a rule or a rejected one may not parse. A matcher
+// takes several hosts in the v2 syntax alone.
+func matcherHosts(rule, syntax string, matchers ...string) []string {
+	type tok struct {
+		kind token.Token
+		text string
+	}
+	var toks []tok
+	var s scanner.Scanner
+	s.Init(token.NewFileSet().AddFile("", -1, len(rule)), []byte(rule), nil, 0)
+	for {
+		_, kind, text := s.Scan()
+		toks = append(toks, tok{kind, text})
+		if kind == token.EOF {
+			break
+		}
+	}
+	var hosts []string
+	for i, t := range toks {
+		if t.kind != token.IDENT || toks[i+1].kind != token.LPAREN || !slices.ContainsFunc(matchers, func(m string) bool { return spells(t.text, m) }) {
+			continue
+		}
+		var args []string
+		j := i + 2
+		for ; toks[j].kind == token.STRING; j++ {
+			arg, _ := strconv.Unquote(toks[j].text)
+			args = append(args, arg)
+			if toks[j+1].kind == token.COMMA {
+				j++
+			}
+		}
+		if toks[j].kind == token.RPAREN && (len(args) == 1 || syntax == "v2") {
+			hosts = append(hosts, slices.DeleteFunc(args, func(h string) bool { return h == "" })...)
+		}
+	}
+	return hosts
+}
+
+// traefikRules returns the HTTP rules Traefik's Docker provider may serve for a
+// container: the default rule for a router that states none, and a router of its
+// own making for a container that declares no router. It blocks rather than
+// routes, so it lists a rule Traefik would reject, or skip for a badRoot.
+func traefikRules(c container.Summary) []denyRule {
+	n := readNative(c.Labels)
 	// The same one-off constraint as traefik.yml, exact case included.
-	if on, _ := strconv.ParseBool(enable); !on || c.Labels[composeOneOffLabel] == "True" {
+	if !n.enabled || c.Labels[composeOneOffLabel] == "True" {
 		return nil
 	}
+	routers := n.declared["http.routers"]
 	if len(routers) == 0 {
 		has := func(kinds ...string) bool {
-			return slices.ContainsFunc(kinds, func(k string) bool { return len(declared[k]) > 0 })
+			return slices.ContainsFunc(kinds, func(k string) bool { return len(n.declared[k]) > 0 })
 		}
 		tcpOnly := has("tcp.routers", "tcp.services", "udp.routers", "udp.services") && !has("http.middlewares", "http.services")
-		if tcpOnly || len(declared["http.services"]) > 1 {
+		if tcpOnly || len(n.declared["http.services"]) > 1 {
 			return nil
 		}
-		routers[""] = &router{}
+		routers = map[string]*nativeRouter{"": {}}
 	}
 
-	names := make([]string, 0, len(routers))
-	for n := range routers {
-		names = append(names, n)
-	}
-	slices.Sort(names)
 	var rules []denyRule
-	for _, n := range names {
+	for _, n := range slices.Sorted(maps.Keys(routers)) {
 		r := routers[n]
 		if r.rule == "" {
 			r.rule = "Host(`" + traefikDefaultHost(c) + "`)"
@@ -204,7 +342,11 @@ func deniedRows(rc routedContainer) []Route {
 	for _, h := range rc.hosts {
 		rows = append(rows, row(h, "the traefik.* rule for "+h))
 	}
-	if slices.ContainsFunc(rc.denied, func(r denyRule) bool { return len(hostsOfRule(r.rule)) == 0 }) {
+	// A rule Traefik rejects has rows of its own, saying why.
+	if slices.ContainsFunc(rc.denied, func(r denyRule) bool {
+		hosts, err := ruleHosts("http.routers", r.rule, r.syntax)
+		return err == nil && len(hosts) == 0
+	}) {
 		rows = append(rows, row("", "a traefik.* rule"))
 	}
 	return rows

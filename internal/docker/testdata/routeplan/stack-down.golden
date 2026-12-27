@@ -1,0 +1,113 @@
+-- networks --
+-- certs/dashboard.crt --
+names [traefik.test]
+-- certs/default.pem --
+names []
+-- certs/shop-api.crt --
+names [api.shop.test api.test]
+-- certs/shop-api.peer.pem --
+names [api.studio-01.mesh.internal api.shop.studio-01.mesh.internal]
+-- proximo-dashboard.yml --
+http:
+  routers:
+    proximo-dashboard:
+      entryPoints:
+        - websecure
+      rule: "Host(`traefik.test`)"
+      service: api@internal
+      tls: {}
+    proximo-dashboard-redirect:
+      entryPoints:
+        - web
+      rule: "Host(`traefik.test`)"
+      service: api@internal
+      middlewares:
+        - proximo-dashboard-redirect
+  middlewares:
+    proximo-dashboard-redirect:
+      redirectScheme:
+        scheme: https
+        permanent: false
+-- proximo-route-shop-api.yml --
+http:
+  routers:
+    proximo-shop-api:
+      entryPoints:
+        - websecure
+      rule: "Host(`api.test`) || Host(`api.shop.test`)"
+      service: proximo-shop-api
+      tls: {}
+    proximo-shop-api-peer:
+      entryPoints:
+        - websecure
+      rule: "Host(`api.studio-01.mesh.internal`) || Host(`api.shop.studio-01.mesh.internal`)"
+      service: proximo-shop-api
+      tls: {}
+  services:
+    proximo-shop-api:
+      loadBalancer:
+        servers:
+          - url: "http://shop-api-1:80"
+-- proximo-tls.yml --
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: $DYNAMIC/certs/default.pem
+        keyFile: $DYNAMIC/certs/default-key.pem
+  certificates:
+    - certFile: $DYNAMIC/certs/dashboard.crt
+      keyFile: $DYNAMIC/certs/dashboard.key
+    - certFile: $DYNAMIC/certs/shop-api.crt
+      keyFile: $DYNAMIC/certs/shop-api.key
+    - certFile: $DYNAMIC/certs/shop-api.peer.pem
+      keyFile: $DYNAMIC/certs/shop-api.peer-key.pem
+-- inventory --
+{
+  "routes": [
+    {
+      "container": "shop-api-1",
+      "claimed": "api.test",
+      "warning": "not served — the stack's Traefik is not running"
+    },
+    {
+      "container": "work-api-1",
+      "collision": {
+        "host": "api.test",
+        "served_by": "shop-api-1"
+      }
+    },
+    {
+      "container": "shop-db-1",
+      "claimed": "db.test",
+      "warning": "not served — the stack's Traefik is not running"
+    },
+    {
+      "container": "native",
+      "claimed": "native.test",
+      "warning": "not served — the stack's Traefik is not running"
+    },
+    {
+      "container": "slow",
+      "claimed": "slow.test",
+      "warning": "starting (waiting for healthy)"
+    },
+    {
+      "container": "two",
+      "claimed": "two.test",
+      "warning": "set proximo.port (exposes 2 TCP ports)"
+    },
+    {
+      "container": "watched",
+      "note": "no route — observed for Incidents (proximo.transcript), service watched"
+    }
+  ]
+}
+-- status --
+Backends=1 | Container=shop-api-1 | Host=api.test | Note=not served — the stack's Traefik is not running | Share=true
+Collision=true | CollisionOwner=shop-api-1 | Container=work-api-1 | Host=api.test | Note=api.test is served by shop-api-1; this container answers at api.work.test | Share=true
+Backends=1 | Container=shop-db-1 | Host=db.test | Note=not served — the stack's Traefik is not running | TCPPorts=[5432] | TLSMode=terminate
+Backends=1 | Container=native | Host=native.test | Note=not served — the stack's Traefik is not running
+Container=slow | Host=slow.test | Note=starting (waiting for healthy)
+Container=two | Host=two.test | Note=set proximo.port (exposes 2 TCP ports)
+Container=watched | Note=no route — observed for Incidents (proximo.transcript), service watched | Observed=true

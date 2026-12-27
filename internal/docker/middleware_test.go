@@ -267,7 +267,7 @@ func authPass(t *testing.T, w *Watcher, labels map[string]string) (router string
 		t.Fatal(err)
 	}
 	var rows []Route
-	for _, r := range routesOf(t.Context(), f.ContainerInspect, f.containers, "test", w.peer.Names(), nil) {
+	for _, r := range planRoutes(t.Context(), f.ContainerInspect, f.containers, "test", w.peer.Names()).rows {
 		if r.Container == "app" {
 			rows = append(rows, r)
 		}
@@ -383,7 +383,7 @@ func TestReconcileWithholdsARouteWhoseHashingFails(t *testing.T) {
 
 	w := plainWatcher(t, nil)
 	w.inventoryDir = t.TempDir()
-	// The inventory, not routesOf: only the Watcher hashes, so only it knows.
+	// The inventory, not the status rows: only the Watcher hashes, so only it knows.
 	inventory := func() string {
 		raw, err := os.ReadFile(filepath.Join(w.inventoryDir, InventoryFile))
 		if err != nil {
@@ -461,7 +461,7 @@ func TestWithheldRouteKeepsItsNativeClaims(t *testing.T) {
 				t.Errorf("routers written beside the native rule: %v", files)
 			}
 
-			rows := routesOf(t.Context(), f.ContainerInspect, f.containers, "test", PeerNames{}, nil)
+			rows := planRoutes(t.Context(), f.ContainerInspect, f.containers, "test", PeerNames{}).rows
 			has := func(name string, kind RowKind) bool {
 				return slices.ContainsFunc(rows, func(r Route) bool {
 					return r.Container == name && r.Host == "app.test" && r.Kind() == kind &&
@@ -583,7 +583,7 @@ func TestReconcileDeniesNativeRulesAskingForAuth(t *testing.T) {
 					t.Errorf("want priority %s, one above the native router's:\n%s", tc.prio, got)
 				}
 				var blocked, served []string
-				for _, r := range routesOf(t.Context(), f.ContainerInspect, f.containers, "test", PeerNames{}, nil) {
+				for _, r := range planRoutes(t.Context(), f.ContainerInspect, f.containers, "test", PeerNames{}).rows {
 					if r.Container != "my_app" {
 						continue
 					}
@@ -637,7 +637,7 @@ func TestDeniedNativeHostIsStillClaimed(t *testing.T) {
 	if fileExists(filepath.Join(w.dynamicDir, routerFilePrefix+"other.yml")) {
 		t.Error("other must withdraw from app.test")
 	}
-	for _, r := range routesOf(t.Context(), f.ContainerInspect, f.containers, "test", PeerNames{}, nil) {
+	for _, r := range planRoutes(t.Context(), f.ContainerInspect, f.containers, "test", PeerNames{}).rows {
 		if r.Host == "app.test" && r.Kind() == RowServed {
 			t.Errorf("app.test is blocked and listed as served: %+v", r)
 		}

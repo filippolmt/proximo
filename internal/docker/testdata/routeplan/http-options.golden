@@ -1,0 +1,216 @@
+-- networks --
+connect inspector shop-all-1-net
+connect traefik bridge-net
+connect traefik dashboard-net
+connect traefik front-net
+connect traefik shop-all-1-net
+disconnect traefik gone-net
+-- certs/dashboard-dashboard-id.crt --
+names [board.test]
+-- certs/dashboard.crt --
+names [traefik.test]
+-- certs/default.pem --
+names []
+-- certs/multi.crt --
+names [multi.test]
+-- certs/shop-all.crt --
+names [all.example.com all.shop.test all.test]
+-- certs/solo.crt --
+names [solo.test]
+-- proximo-dashboard.yml --
+http:
+  routers:
+    proximo-dashboard:
+      entryPoints:
+        - websecure
+      rule: "Host(`traefik.test`)"
+      service: api@internal
+      tls: {}
+    proximo-dashboard-redirect:
+      entryPoints:
+        - web
+      rule: "Host(`traefik.test`)"
+      service: api@internal
+      middlewares:
+        - proximo-dashboard-redirect
+  middlewares:
+    proximo-dashboard-redirect:
+      redirectScheme:
+        scheme: https
+        permanent: false
+-- proximo-route-dashboard-dashboard-id.yml --
+http:
+  routers:
+    proximo-dashboard-dashboard-id:
+      entryPoints:
+        - websecure
+      rule: "Host(`board.test`)"
+      service: proximo-dashboard-dashboard-id
+      tls: {}
+  services:
+    proximo-dashboard-dashboard-id:
+      loadBalancer:
+        servers:
+          - url: "http://dashboard:80"
+-- proximo-route-multi.yml --
+http:
+  routers:
+    proximo-multi:
+      entryPoints:
+        - websecure
+      rule: "Host(`multi.test`)"
+      service: proximo-multi
+      tls: {}
+  services:
+    proximo-multi:
+      loadBalancer:
+        servers:
+          - url: "http://multi:80"
+-- proximo-route-shop-all.yml --
+http:
+  routers:
+    proximo-shop-all:
+      entryPoints:
+        - websecure
+      rule: "(Host(`all.test`) || Host(`all.example.com`) || Host(`all.shop.test`)) && PathPrefix(`/api`)"
+      priority: 4
+      service: proximo-shop-all
+      middlewares:
+        - proximo-shop-all-auth
+        - proximo-shop-all-cors
+        - proximo-shop-all-headers
+        - proximo-shop-all-strip
+        - proximo-shop-all-inspect
+      tls: {}
+    proximo-shop-all-redirect:
+      entryPoints:
+        - web
+      rule: "(Host(`all.test`) || Host(`all.example.com`) || Host(`all.shop.test`)) && PathPrefix(`/api`)"
+      priority: 4
+      service: proximo-shop-all
+      middlewares:
+        - proximo-shop-all-redirect
+  middlewares:
+    proximo-shop-all-auth:
+      basicAuth:
+        users:
+          - "alice:$2y$hash"
+    proximo-shop-all-cors:
+      headers:
+        accessControlAllowMethods:
+          - "GET"
+          - "POST"
+          - "PUT"
+          - "DELETE"
+          - "PATCH"
+          - "OPTIONS"
+          - "HEAD"
+        accessControlAllowHeaders:
+          - "*"
+        accessControlAllowOriginList:
+          - "https://a.test"
+        accessControlMaxAge: 100
+        addVaryHeader: true
+    proximo-shop-all-headers:
+      headers:
+        customResponseHeaders:
+          X-Env: "\x7b\x7bdev}}"
+    proximo-shop-all-strip:
+      stripPrefix:
+        prefixes:
+          - "/api"
+    proximo-shop-all-redirect:
+      redirectScheme:
+        scheme: https
+        permanent: false
+    proximo-shop-all-inspect:
+      headers:
+        customRequestHeaders:
+          X-Proximo-Backend: "http://shop-all-1:8080"
+  services:
+    proximo-shop-all:
+      loadBalancer:
+        servers:
+          - url: "http://inspector:9000"
+-- proximo-route-solo.yml --
+http:
+  routers:
+    proximo-solo:
+      entryPoints:
+        - websecure
+      rule: "Host(`solo.test`)"
+      service: proximo-solo
+      tls: {}
+  services:
+    proximo-solo:
+      loadBalancer:
+        servers:
+          - url: "http://172.17.0.5:80"
+-- proximo-tls.yml --
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: $DYNAMIC/certs/default.pem
+        keyFile: $DYNAMIC/certs/default-key.pem
+  certificates:
+    - certFile: $DYNAMIC/certs/dashboard.crt
+      keyFile: $DYNAMIC/certs/dashboard.key
+    - certFile: $DYNAMIC/certs/dashboard-dashboard-id.crt
+      keyFile: $DYNAMIC/certs/dashboard-dashboard-id.key
+    - certFile: $DYNAMIC/certs/multi.crt
+      keyFile: $DYNAMIC/certs/multi.key
+    - certFile: $DYNAMIC/certs/shop-all.crt
+      keyFile: $DYNAMIC/certs/shop-all.key
+    - certFile: $DYNAMIC/certs/solo.crt
+      keyFile: $DYNAMIC/certs/solo.key
+-- inventory --
+{
+  "routes": [
+    {
+      "container": "shop-all-1",
+      "scheme": "https",
+      "bare": "all.example.com",
+      "path": "/api"
+    },
+    {
+      "container": "shop-all-1",
+      "scheme": "https",
+      "bare": "all.test",
+      "qualified": "all.shop.test",
+      "path": "/api"
+    },
+    {
+      "container": "dashboard",
+      "scheme": "https",
+      "bare": "board.test"
+    },
+    {
+      "container": "multi",
+      "scheme": "https",
+      "bare": "multi.test"
+    },
+    {
+      "container": "solo",
+      "scheme": "https",
+      "bare": "solo.test"
+    },
+    {
+      "container": "proximo-traefik-1",
+      "scheme": "https",
+      "bare": "traefik.test"
+    },
+    {
+      "container": "watched",
+      "note": "no route — observed for Incidents (proximo.transcript), service watched"
+    }
+  ]
+}
+-- status --
+Backends=1 | Container=shop-all-1 | Host=all.example.com | Inspect=true | Middlewares=[auth cors headers] | Path=/api | URL=https://all.example.com/api
+Backends=1 | Container=shop-all-1 | Host=all.test | Inspect=true | Middlewares=[auth cors headers] | Path=/api | Qualified=all.shop.test | URL=https://all.test/api
+Backends=1 | Container=dashboard | Host=board.test | URL=https://board.test
+Backends=1 | Container=multi | Host=multi.test | URL=https://multi.test
+Backends=1 | Container=solo | Host=solo.test | URL=https://solo.test
+Container=proximo-traefik-1 | Host=traefik.test | URL=https://traefik.test
+Container=watched | Note=no route — observed for Incidents (proximo.transcript), service watched | Observed=true

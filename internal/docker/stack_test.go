@@ -140,7 +140,7 @@ func namedServices(args []string) []string {
 	// the value-taking flags of each side swallow the next argument.
 	global := map[string]bool{"--profile": true, "-f": true, "--file": true, "-p": true, "--project-name": true, "--env-file": true}
 	local := map[string]bool{"--pull": true}
-	takesServices := map[string]bool{"up": true, "rm": true, "pull": true, "start": true, "stop": true, "restart": true, "create": true}
+	takesServices := map[string]bool{"up": true, "rm": true, "pull": true, "build": true, "start": true, "stop": true, "restart": true, "create": true}
 	var sub string
 	var names []string
 	for i := 0; i < len(args); i++ {
@@ -370,6 +370,20 @@ func TestIsMobileRef(t *testing.T) {
 	// A registry port must not be mistaken for a tag.
 	if !isMobileRef("registry.local:5000/proximo") {
 		t.Error("isMobileRef on an untagged ref with a registry port = false, want true")
+	}
+}
+
+// TestLocalBuildRunsOnceBeforeUp: a local-source converge builds one service
+// before the bring-up that names them all; a published image is never built.
+func TestLocalBuildRunsOnceBeforeUp(t *testing.T) {
+	cmds := composeConvergeCmds(devImage, false)
+	if got, want := cmds[len(cmds)-2], []string{"build", "dns"}; !slices.Equal(got, want) {
+		t.Errorf("before the bring-up ran %v, want %v", got, want)
+	}
+	for _, args := range composeConvergeCmds(CanonicalImage(), true) {
+		if args[0] == "build" {
+			t.Errorf("a published image is built: %v", args)
+		}
 	}
 }
 

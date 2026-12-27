@@ -206,8 +206,8 @@ func writeDevOverride(stackDir, image string) error {
 	if err != nil {
 		return err
 	}
-	// The services share one build definition, so compose builds it once and
-	// the others reuse the tag.
+	// The services share one build definition and one tag: composeConvergeCmds
+	// builds the first alone, and the others find it built.
 	// The same build identity the CLI carries, so a locally built stack logs the
 	// commit it was built from rather than "none". The values are quoted because
 	// YAML would otherwise read the RFC 3339 date as a timestamp and hand
@@ -770,15 +770,20 @@ func isMobileRef(ref string) bool {
 // asymmetry: a mobile ref (or --force) pulls always, a release tag pulls only
 // when missing, since it can never have changed. --build is a no-op unless a
 // PROXIMO_SRC override added a build section.
+//
+// A local build runs for one service first. Built together, the services export
+// one tag at the same moment, and Compose 2.40 with buildx 0.30 (Ubuntu 24.04)
+// fails the first build with "proximo:src already exists".
 func composeConvergeCmds(image string, force bool) [][]string {
 	pull := "missing"
 	if force || isMobileRef(image) {
 		pull = "always"
 	}
-	return [][]string{
-		{"pull", "--ignore-pull-failures", "traefik"},
-		{"up", "-d", "--build", "--pull", pull},
+	cmds := [][]string{{"pull", "--ignore-pull-failures", "traefik"}}
+	if image == devImage {
+		cmds = append(cmds, []string{"build", "dns"})
 	}
+	return append(cmds, []string{"up", "-d", "--build", "--pull", pull})
 }
 
 // Down stops and removes the whole stack — core services plus the opt-in

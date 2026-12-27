@@ -33,7 +33,7 @@ first: what it shows picks the branch.
 | --- | --- |
 | A last line saying the proximo stack is not running or degraded | Run `proximo doctor`. A Remedy of `proximo up` is yours to run; for any other, see the Remedy rule below. Then run `proximo status` again: until the line is gone the routes listed may not answer, so no other row applies |
 | A line `⚠ Listening on 0.0.0.0:…` (or `[::]`) | The stack predates the loopback-only Traefik: `proximo up` is yours to run, and it narrows it. A developer who wants a route reachable from another host has no setting for it; only a shared route is, on the mesh ([sharing](https://filippolmt.github.io/proximo/sharing.html)) |
-| No route for the container, or a route flagged with a warning | [`references/expose.md`](references/expose.md). `⚠ not served — proximo.auth has no usable credential (…)` is a route withheld because it asked for authentication and has none: fix the entry named by position (a plaintext password is at most 72 bytes; a blank label is often an unset Compose variable). `⚠ the traefik.* rule for … is blocked` (the host answers 403) is a native rule on a container that carries `proximo.auth`, which cannot guard it: move the host to `proximo.hosts`. Removing `proximo.auth` serves the route open, so ask the developer first. A row `no route — observed for Incidents (…)` is inventory, not a fault: add no label to it. `(one-off container)` is a `docker compose run`, never routed by design — the route is served by `docker compose up` |
+| No route for the container, or a route flagged with a warning | [`references/expose.md`](references/expose.md). `⚠ not served — proximo.auth has no usable credential (…)` is a route withheld because it asked for authentication and has none: fix the entry named by position (a plaintext password is at most 72 bytes; a blank label is often an unset Compose variable). `⚠ the traefik.* rule for … is blocked` (the host answers 403) is a native rule on a container that carries `proximo.auth`, which cannot guard it: move the host to `proximo.hosts`. Removing `proximo.auth` serves the route open, so ask the developer first. `⚠ … — Traefik rejects the rule: …` is a native rule with an invalid part, which serves none of its hosts: fix what the reason names. A row `no route — observed for Incidents (…)` is inventory, not a fault: add no label to it. `(one-off container)` is a `docker compose run`, never routed by design — the route is served by `docker compose up` |
 | Routes, but **every** host, `traefik.<tld>` included, closes the connection — `curl: (35)` on HTTPS, `curl: (52)` on HTTP | Run `proximo doctor` and read *Traefik answers TLS on the loopback*. A Remedy of `docker restart <container>` is yours to run; then ask the host again. The cause is unknown, so report the Detail, not a diagnosis. [troubleshooting](https://filippolmt.github.io/proximo/troubleshooting.html#every-host-closes-the-connection) |
 | A route, but the host does not answer, answers 502/503, or the browser distrusts the certificate | [`references/routing.md`](references/routing.md) |
 | A route, the host answers, and the page itself is wrong | [`references/inspection.md`](references/inspection.md) |
@@ -126,7 +126,12 @@ bridge shim, and `config` stays on the host. There the TLD is the one of the
 
 **Ask on the qualified host.** Every route answers on two names, and only the
 qualified one stays put: a Collision can move the bare host to another
-container. Put the qualified host in `--host` and in `curl`, and read it from
+container. `traefik.<tld>` is reserved for the stack's dashboard: a container
+claiming it through `proximo.hosts` never gets it, a native `traefik.http.*` rule
+naming it can still answer there, a native `traefik.tcp.*` one never does, and
+`proximo status` reports all three as a Collision. A container withheld for
+another reason has a second row for that host with the reason: fix both. Put the
+qualified host in `--host` and in `curl`, and read it from
 `proximo status --json` (`qualified`) rather than out of the table. A route
 without `qualified` (the stack's own `traefik.<tld>`, a container outside a
 Compose project) has only its bare host: use `bare`. A tool that

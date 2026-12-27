@@ -52,14 +52,14 @@ func (p PeerNames) Configured() bool { return p.Machine != "" && p.Suffix != "" 
 // IsPeerName reports whether host is one of this machine's peer names, by the
 // same exact comparison --host makes. The zero value has none.
 func (p PeerNames) IsPeerName(host string) bool {
-	return p.Configured() && strings.HasSuffix(host, "."+tls.MachineSubtree(p.Machine, p.Suffix))
+	return p.Configured() && strings.HasSuffix(strings.ToLower(host), "."+tls.MachineSubtree(p.Machine, p.Suffix))
 }
 
 // Name derives the peer name of a local host: the host with .<tld> replaced by
 // .<machine>.<suffix>. It refuses a host outside the TLD, and a name DNS could
 // not carry — longer than 253 octets or with a label longer than 63.
 func (p PeerNames) Name(host, tld string) (string, bool) {
-	base, ok := strings.CutSuffix(host, "."+tld)
+	base, ok := strings.CutSuffix(strings.ToLower(host), "."+tld)
 	if !ok {
 		return "", false
 	}
