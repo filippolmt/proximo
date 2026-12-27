@@ -165,6 +165,7 @@ type routedContainer struct {
 	qual     map[string]string // declared host -> the qualified host derived from it; nil when there is no Namespace. Written once by qualifyHosts and never mutated after.
 	natives  []string          // hosts a native traefik.* router rule on this container claims; Traefik's Docker provider routes them, so proximo never stands a second router on one
 	share    bool              // true when proximo.share asks for the route to be served on its peer names too (HTTP routes only)
+	denied   []denyRule        // native rules the watcher blocks, on an entry of deniedNatives only
 	peer     []string          // the peer names served, derived after resolution; never merged into hosts, which feed the local CA's SANs and the Collision detector
 }
 
@@ -507,6 +508,7 @@ func (w *Watcher) reconcile(ctx context.Context) error {
 		}
 		routed = append(routed, rc)
 	}
+	routed = append(routed, deniedNatives(containers)...)
 	// The dashboard self-route is rebuilt every pass, independently of the
 	// container list: the Traefik container itself stays excluded by
 	// isRouted/classifyHosts (proximo.role), so it can never reach this path
@@ -530,6 +532,13 @@ func (w *Watcher) reconcile(ctx context.Context) error {
 	}
 	for _, c := range res.collisions {
 		warnOnce("container %s: %s (path %q)", c.name, c.note, c.path)
+	}
+	for _, rc := range routed {
+		if rc.denied != nil {
+			for _, r := range deniedRows(rc) {
+				warnOnce("container %s: %s", rc.name, r.Note)
+			}
+		}
 	}
 	for _, m := range res.merges {
 		warnOnce("container %s joins %s as a round-robin replica on host %q (identical host and backend); traffic is balanced across them", m.member, m.rep, m.host)
@@ -680,7 +689,14 @@ func classify(ctx context.Context, inspect inspector, c container.Summary, tld s
 	// or not proximo also routes this container, so the hosts it claims are
 	// recorded even on the proximo branch: a container carrying both schemes
 	// would otherwise stand two routers on one host.
-	if strings.EqualFold(c.Labels[enableLabel], "true") {
+	// A container asking for proximo.auth has its native rules blocked instead:
+	// deniedNatives makes that claim, and a container with nothing but them is
+	// not a route.
+	if _, asked := c.Labels[proximoAuthLabel]; asked {
+		if !proximo {
+			return rc, false, info
+		}
+	} else if strings.EqualFold(c.Labels[enableLabel], "true") {
 		rc.natives = hostsFromLabels(c.Labels)
 	}
 	// Every proximo route answers on its qualified host as well as its bare one,
@@ -905,14 +921,22 @@ func portFromExposed(ports network.PortSet) (port, count int, ok bool) {
 }
 
 // syncDynamic writes one Traefik dynamic config file per proximo-routed
-// container (HTTP router + service) and removes stale files for containers that
+// container (HTTP router + service) and per container with denied native rules,
+// and removes stale files for containers that
 // are no longer routed.
 func (w *Watcher) syncDynamic(routed []routedContainer) {
 	active := map[string]bool{}
 	for _, rc := range routed {
-		if !rc.proximo {
+		if !rc.proximo && rc.denied == nil {
 			continue
 		}
+		config := renderRouter(rc)
+		if rc.denied != nil {
+			config = renderDeny(rc)
+		}
+		// Traefik runs the file as a Go template before parsing it as YAML. A
+		// "{{" can only come from a label, inside a double-quoted string.
+		config = bytes.ReplaceAll(config, []byte("{{"), []byte(`\x7b\x7b`))
 		active[rc.safe] = true
 		path := filepath.Join(w.dynamicDir, routerFilePrefix+rc.safe+".yml")
 		if rc.internal {
@@ -921,7 +945,7 @@ func (w *Watcher) syncDynamic(routed []routedContainer) {
 			// never collect it.
 			path = filepath.Join(w.dynamicDir, dashboardFile)
 		}
-		if err := writeFileIfChanged(path, renderRouter(rc), 0o644); err != nil {
+		if err := writeFileIfChanged(path, config, 0o644); err != nil {
 			log.Printf("proximo watcher: write router config %s: %v", rc.safe, err)
 		}
 	}

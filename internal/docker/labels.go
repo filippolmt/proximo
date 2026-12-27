@@ -320,14 +320,21 @@ func hostsFromLabels(labels map[string]string) []string {
 	var hosts []string
 	for k, v := range labels {
 		if strings.HasPrefix(k, "traefik.http.routers.") && strings.HasSuffix(k, ".rule") {
-			for _, m := range hostRuleRe.FindAllStringSubmatch(v, -1) {
-				hosts = append(hosts, m[1])
-			}
+			hosts = append(hosts, hostsOfRule(v)...)
 		}
 	}
 	// Two routers may name one host, and a map has no order.
 	slices.Sort(hosts)
 	return slices.Compact(hosts)
+}
+
+// hostsOfRule returns the hosts a Traefik rule names.
+func hostsOfRule(rule string) []string {
+	var hosts []string
+	for _, m := range hostRuleRe.FindAllStringSubmatch(rule, -1) {
+		hosts = append(hosts, m[1])
+	}
+	return hosts
 }
 
 // safeBase names a route for its files and router id. Inside a Compose project

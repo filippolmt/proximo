@@ -71,7 +71,7 @@ const (
 	RowServed    RowKind = iota // the route answers on Host
 	RowObserved                 // a container proximo observes and does not route
 	RowCollision                // Host went to another claimant
-	RowFlagged                  // opted in and not served: starting, unhealthy, an unresolved port, a proximo.auth with no usable credential, the stack down
+	RowFlagged                  // opted in and not served: starting, unhealthy, an unresolved port, a proximo.auth with no usable credential or on a traefik.* rule, the stack down
 )
 
 // Kind classifies the row: a Note on a row that is neither observed nor a
@@ -221,6 +221,7 @@ func routesOf(ctx context.Context, inspect inspector, cs []container.Summary, tl
 		}
 		served = append(served, rc)
 	}
+	served = append(served, deniedNatives(cs)...)
 	// Apply the same host-by-host resolution the watcher uses, so status lists
 	// exactly what is served — and, unlike before, what is not.
 	routes = append(routes, observedRoutes(cs)...)
@@ -299,7 +300,7 @@ func servedRoutes(resolved routeResolution, refused map[string]string, shareTCP 
 		// Qualified peer name; the Collision itself speaks in URL. The table
 		// prints Note on this row, so Qualified is read only by `status --json`.
 		for _, rc := range resolved.kept {
-			if rc.name == c.name && rc.path == c.path {
+			if rc.proximo && rc.name == c.name && rc.path == c.path {
 				r.Qualified = rc.servedQualified(c.host)
 				r.Share = rc.share
 				r.PeerQualified = peerName(rc, rc.servedQualified(c.host))
@@ -313,6 +314,10 @@ func servedRoutes(resolved routeResolution, refused map[string]string, shareTCP 
 		routes = append(routes, Route{Container: n.name, Host: n.host, URL: "https://" + n.host})
 	}
 	for _, rc := range resolved.kept {
+		if rc.denied != nil {
+			routes = append(routes, deniedRows(rc)...)
+			continue
+		}
 		backends := len(rc.backends())
 		for _, host := range rc.bareHosts() {
 			// The qualified host is served by the same router and covered by the

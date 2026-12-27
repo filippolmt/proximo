@@ -243,10 +243,14 @@ A container with proximo labels is not reachable. Check in order:
    (`⚠ not served — proximo.auth has no usable credential`) with the cause. Fix
    the entry it names: see
    [`proximo.auth`](routing.md#proximo-middlewares--auth-cors-custom-headers).
-5. **Host taken by another container** — `proximo status` lists it with the
+5. **Native rule blocked** — a `403`, with
+   `⚠ the traefik.* rule for … is blocked` in `proximo status`: the container
+   carries `proximo.auth`, which
+   [cannot guard a `traefik.*` rule](routing.md#proximoauth-blocks-the-containers-native-rules).
+6. **Host taken by another container** — `proximo status` lists it with the
    reason and the winner: see
    [A host collision is reported](#a-host-collision-is-reported).
-6. **Watcher warnings** — anything else (network attach failures, other invalid
+7. **Watcher warnings** — anything else (network attach failures, other invalid
    middleware values) is explained in the watcher log: see
    [Where to read watcher warnings](#where-to-read-watcher-warnings).
 
@@ -288,7 +292,9 @@ one of the two claims was its own:
 - `api.test is matched by a traefik.* rule on <name>; proximo withdrew its
   router` — a native Traefik label already routes that host, whether on that
   container or on another. The host stays served, and `status` lists it under
-  the container carrying the rule. Use one scheme per host
+  the container carrying the rule, unless that container carries `proximo.auth`:
+  the rule is then [blocked](routing.md#proximoauth-blocks-the-containers-native-rules).
+  Use one scheme per host
   ([native Traefik labels](routing.md#native-traefik-labels-backward-compatible)).
 
 A container **outside a Compose project** has no Namespace, so it has no

@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"errors"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -228,17 +229,16 @@ func TestClassifyMiddlewares(t *testing.T) {
 	}
 }
 
-// TestNativeRouteHasNoProximoMiddlewares: native traefik.* routes are not
-// proximo-translated, so classify attaches no curated middlewares to them.
-func TestNativeRouteHasNoProximoMiddlewares(t *testing.T) {
+// TestNativeRouteAskingForAuthIsNotRouted: proximo cannot put proximo.auth in
+// front of a traefik.* rule, so such a container is not classified as served.
+func TestNativeRouteAskingForAuthIsNotRouted(t *testing.T) {
 	c := makeSummary(map[string]string{
 		enableLabel:                   "true",
 		"traefik.http.routers.w.rule": "Host(`x.test`)",
 		proximoAuthLabel:              "alice:secret",
 	})
-	rc, ok, _ := classify(context.Background(), failInspect(t), c, "test")
-	if !ok || rc.proximo || !rc.mw.empty() {
-		t.Errorf("native route should carry no proximo middlewares: proximo=%v mw=%+v", rc.proximo, rc.mw)
+	if rc, ok, _ := classify(context.Background(), failInspect(t), c, "test"); ok || len(rc.natives) != 0 {
+		t.Errorf("a native route asking for proximo.auth was classified as served: %+v", rc)
 	}
 }
 
@@ -436,8 +436,6 @@ func TestWithheldRouteKeepsItsNativeClaims(t *testing.T) {
 		label, value string
 		flagged      bool // an invalid proximo.path has no row of its own
 	}{
-		"blank auth":      {proximoAuthLabel, "", true},
-		"invalid auth":    {proximoAuthLabel, "s3cret", true},
 		"unresolved port": {proximoPortLabel, "nope", true},
 		"invalid path":    {proximoPathLabel, "nope", false},
 	} {
@@ -479,5 +477,172 @@ func TestWithheldRouteKeepsItsNativeClaims(t *testing.T) {
 				t.Errorf("other must withdraw from the native rule's host: %+v", rows)
 			}
 		})
+	}
+}
+
+// TestTemplateBracesInALabelAreEscaped: Traefik runs a dynamic file as a Go
+// template, and one it cannot run costs every route in the directory.
+func TestTemplateBracesInALabelAreEscaped(t *testing.T) {
+	labels := authLabels("al{{{ice:$2y$pre")
+	labels[proximoHeaderPrefix+"X-T"] = "{{ nope }}"
+	router, _, _ := authPass(t, plainWatcher(t, nil), labels)
+	if strings.Contains(router, "{{") || !strings.Contains(router, `"\x7b\x7b nope }}"`) || !strings.Contains(router, `"al\x7b\x7b{ice:$2y$pre"`) {
+		t.Errorf("a label's braces reach Traefik's template engine:\n%s", router)
+	}
+}
+
+// denyFiles is the content of every deny file the Watcher keeps, joined.
+func denyFiles(t *testing.T, w *Watcher) string {
+	t.Helper()
+	files, _ := filepath.Glob(filepath.Join(w.dynamicDir, routerFilePrefix+"deny-*.yml"))
+	var out string
+	for _, f := range files {
+		out += string(mustRead(t, f))
+	}
+	return out
+}
+
+// TestReconcileDeniesNativeRulesAskingForAuth: Traefik serves a traefik.* rule
+// by itself and cannot apply proximo.auth to it, so the Watcher outranks it with
+// a router that refuses every client, and status says the host is blocked.
+func TestReconcileDeniesNativeRulesAskingForAuth(t *testing.T) {
+	const rule = "traefik.http.routers.app.rule"
+	for name, tc := range map[string]struct {
+		labels map[string]string // proximo.auth is blank unless set
+		rules  []string          // denied, as written in the file; none means no file
+		prio   string            // of the first rule
+		hosts  []string          // of the blocked rows
+		served []string          // hosts still served by the container
+	}{
+		"blank":     {map[string]string{rule: "Host(`app.test`)"}, []string{"\"Host(`app.test`)\""}, "17", []string{"app.test"}, nil},
+		"malformed": {map[string]string{rule: "Host(`app.test`)", proximoAuthLabel: "s3cret"}, []string{"\"Host(`app.test`)\""}, "17", []string{"app.test"}, nil},
+		"valid":     {map[string]string{rule: "Host(`app.test`)", proximoAuthLabel: "alice:ok"}, []string{"\"Host(`app.test`)\""}, "17", []string{"app.test"}, nil},
+		"beside a proximo route": {map[string]string{
+			rule: "Host(`app.test`)", proximoHostsLabel: "ok.test", proximoPortLabel: "80", proximoAuthLabel: "alice:ok",
+		}, []string{"\"Host(`app.test`)\""}, "17", []string{"app.test"}, []string{"ok.test"}},
+		"proximo disabled": {map[string]string{
+			rule: "Host(`app.test`)", proximoHostsLabel: "ok.test", proximoEnableLabel: "false",
+		}, []string{"\"Host(`app.test`)\""}, "17", []string{"app.test"}, nil},
+		"unresolved port": {map[string]string{
+			rule: "Host(`app.test`)", proximoHostsLabel: "ok.test", proximoPortLabel: "nope", proximoAuthLabel: "alice:ok",
+		}, []string{"\"Host(`app.test`)\""}, "17", []string{"app.test"}, nil},
+		"no rule":             {nil, []string{"\"Host(`my-app`)\""}, "15", []string{"my-app"}, nil},
+		"no rule in compose":  {map[string]string{composeProjectLabel: "my_shop", ComposeServiceLabel: "web.v1"}, []string{"\"Host(`web-v1-my-shop`)\""}, "23", []string{"web-v1-my-shop"}, nil},
+		"router with no rule": {map[string]string{"traefik.http.routers.app.entrypoints": "web"}, []string{"\"Host(`my-app`)\""}, "15", []string{"my-app"}, nil},
+		"path and priority": {map[string]string{
+			rule: "Host(`app.test`) && PathPrefix(`/api`)", "traefik.http.routers.app.priority": "500",
+		}, []string{"\"Host(`app.test`) && PathPrefix(`/api`)\""}, "501", []string{"app.test"}, nil},
+		"no host in the rule": {map[string]string{rule: "PathPrefix(`/api`)"}, []string{"\"PathPrefix(`/api`)\""}, "19", []string{""}, nil},
+		"several routers": {map[string]string{
+			rule: "Host(`app.test`)", "traefik.http.routers.b.rule": "Host(`b.test`)",
+		}, []string{"\"Host(`app.test`)\"", "\"Host(`b.test`)\""}, "17", []string{"app.test", "b.test"}, nil},
+		// Traefik reads the keys under traefik. in any case, and any ParseBool truth.
+		"key case and enable=1": {map[string]string{
+			enableLabel: "1", "traefik.HTTP.Routers.app.Rule": "Host(`app.test`)",
+		}, []string{"\"Host(`app.test`)\""}, "17", []string{"app.test"}, nil},
+		// The file provider runs each file as a Go template before parsing it.
+		"quotes and template braces": {map[string]string{
+			rule: "Host(`app.test`) && Query(\"a\", \"{{b}}\")\n",
+		}, []string{`"Host(` + "`app.test`" + `) && Query(\"a\", \"\x7b\x7bb}}\")\n"`}, "41", []string{"app.test"}, nil},
+		"old rule syntax": {map[string]string{
+			rule: "Host(`app.test`)", "traefik.http.routers.app.ruleSyntax": "v2",
+		}, []string{"\"Host(`app.test`)\"\n      ruleSyntax: \"v2\""}, "17", []string{"app.test"}, nil},
+
+		"tcp only":     {map[string]string{"traefik.tcp.routers.db.rule": "HostSNI(`db.test`)"}, nil, "", nil, nil},
+		"one-off":      {map[string]string{rule: "Host(`app.test`)", composeOneOffLabel: "True"}, nil, "", nil, nil},
+		"not enabled":  {map[string]string{rule: "Host(`app.test`)", enableLabel: "false"}, nil, "", nil, nil},
+		"two services": {map[string]string{"traefik.http.services.a.loadbalancer.server.port": "1", "traefik.http.services.b.loadbalancer.server.port": "2"}, nil, "", nil, nil},
+	} {
+		t.Run(name, func(t *testing.T) {
+			labels := map[string]string{enableLabel: "true", proximoAuthLabel: ""}
+			maps.Copy(labels, tc.labels)
+			f := newFakeDocker()
+			// Links put another name first; Traefik reads the container's own. An
+			// unhealthy one stays blocked: Traefik may serve it before the Watcher.
+			f.containers = []container.Summary{
+				{ID: "traefikcid", Names: []string{"/traefik"}, Labels: map[string]string{RoleLabel: traefikRole}},
+				{ID: "appcid", Names: []string{"/my_app"}, Labels: labels},
+			}
+			w := testWatcher(t)
+			w.cli, w.authHashes = f, map[string]string{}
+			for _, health := range []*container.HealthSummary{nil, {Status: container.Unhealthy}} {
+				f.containers[1].Health = health
+				if err := w.reconcile(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				got := denyFiles(t, w)
+				if n := strings.Count(got, "      rule: "); n != 2*len(tc.rules) {
+					t.Fatalf("%d deny routers, want one per entrypoint for %d rules:\n%s", n, len(tc.rules), got)
+				}
+				for _, r := range tc.rules {
+					if strings.Count(got, "      rule: "+r+"\n") != 2 {
+						t.Errorf("no deny router per entrypoint for %s:\n%s", r, got)
+					}
+				}
+				if tc.rules != nil && !strings.Contains(got, "      priority: "+tc.prio+"\n") {
+					t.Errorf("want priority %s, one above the native router's:\n%s", tc.prio, got)
+				}
+				var blocked, served []string
+				for _, r := range routesOf(t.Context(), f.ContainerInspect, f.containers, "test", PeerNames{}, nil) {
+					if r.Container != "my_app" {
+						continue
+					}
+					switch {
+					case r.Kind() == RowServed:
+						served = append(served, r.Host)
+					case strings.Contains(r.Note, "blocked"):
+						if r.URL != "" || !strings.Contains(r.Note, proximoAuthLabel) || !strings.Contains(r.Note, proximoHostsLabel) {
+							t.Errorf("row = %+v, want no URL and a note naming both labels", r)
+						}
+						blocked = append(blocked, r.Host)
+					}
+				}
+				if !slices.Equal(blocked, tc.hosts) {
+					t.Errorf("blocked rows for %v, want %v", blocked, tc.hosts)
+				}
+				if health == nil && !slices.Equal(served, tc.served) {
+					t.Errorf("served rows for %v, want %v", served, tc.served)
+				}
+			}
+
+			delete(labels, proximoAuthLabel)
+			if err := w.reconcile(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if got := denyFiles(t, w); got != "" {
+				t.Errorf("deny file kept once proximo.auth is gone:\n%s", got)
+			}
+		})
+	}
+}
+
+// TestDeniedNativeHostIsStillClaimed: the rule still stands in Traefik, so
+// another container claiming its host withdraws rather than reading as served
+// behind a router that refuses it.
+func TestDeniedNativeHostIsStillClaimed(t *testing.T) {
+	f := newFakeDocker()
+	f.containers = []container.Summary{
+		{ID: "traefikcid", Names: []string{"/traefik"}, Labels: map[string]string{RoleLabel: traefikRole}},
+		{ID: "appcid", Names: []string{"/app"}, Labels: map[string]string{
+			proximoHostsLabel: "app.test, ok.test", proximoPortLabel: "80", proximoAuthLabel: "alice:ok",
+			composeProjectLabel: "shop", enableLabel: "true", "traefik.http.routers.app.rule": "Host(`app.test`)",
+		}},
+		{ID: "othercid", Names: []string{"/other"}, Labels: map[string]string{proximoHostsLabel: "app.test", proximoPortLabel: "80"}},
+	}
+	w := testWatcher(t)
+	w.cli, w.authHashes = f, map[string]string{}
+	if err := w.reconcile(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	if fileExists(filepath.Join(w.dynamicDir, routerFilePrefix+"other.yml")) {
+		t.Error("other must withdraw from app.test")
+	}
+	for _, r := range routesOf(t.Context(), f.ContainerInspect, f.containers, "test", PeerNames{}, nil) {
+		if r.Host == "app.test" && r.Kind() == RowServed {
+			t.Errorf("app.test is blocked and listed as served: %+v", r)
+		}
+		if r.Container == "app" && r.Collision && r.Qualified != "app.shop.test" {
+			t.Errorf("the collision row lost the qualified host the container keeps: %+v", r)
+		}
 	}
 }

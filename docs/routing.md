@@ -324,6 +324,11 @@ position, never by its text:
 
 To serve the route without authentication, remove the label.
 
+`proximo.auth` guards the route proximo builds from `proximo.hosts`, and cannot
+guard a [native `traefik.*` rule](#native-traefik-labels-backward-compatible) on
+the same container: that rule is
+[blocked](#proximoauth-blocks-the-containers-native-rules) instead.
+
 > **Security note.** The password you put in the label is visible in
 > `docker inspect` (Docker stores labels verbatim). proximo hashes it *on disk*
 > in the proxy config, not in the label. This is a dev-time tool; for a host you
@@ -601,6 +606,29 @@ freely.
 > lists the host under the container carrying the rule and reports the withdrawal
 > (see [a host collision is reported](troubleshooting.md#a-host-collision-is-reported)).
 > Use one scheme per host.
+
+### proximo.auth blocks the container's native rules
+
+Traefik serves a native rule by itself, and proximo cannot put `proximo.auth` in
+front of it. So on a container that carries the label, whatever its value, every
+native HTTP rule answers `403` on both entrypoints. That includes the default
+rule Traefik gives a container with `traefik.enable=true` and no router rule.
+Native TCP and UDP routers are untouched, and a `proximo.hosts` route on another
+host of the same container is served as usual. `proximo status` flags the rule:
+
+```
+⚠ the traefik.* rule for web.test is blocked — proximo.auth does not apply to it; route it with proximo.hosts, or remove proximo.auth to serve it without authentication
+```
+
+- **The watcher applies the block**, at the reconcile that follows a container's
+  start, not at the start itself. Until then, and for a container started while
+  the watcher is down, Traefik serves the rule without authentication.
+- **A block matches requests, not containers.** It takes a priority one above the
+  rule's own, so a more specific rule on another container is still served, and
+  another container's rule for the same requests is refused too.
+
+To authenticate a native rule, drop `proximo.auth` and attach a Traefik
+`basicAuth` middleware to the router with `traefik.*` labels.
 
 ## Multiple networks
 

@@ -278,7 +278,10 @@ multi      ⚠ set proximo.port (exposes 2 TCP ports)
 
 So is a route whose [`proximo.auth`](routing.md#proximo-middlewares--auth-cors-custom-headers)
 holds no usable credential: it is withheld rather than served open, and the row
-says why without printing the label's value.
+says why without printing the label's value. A `traefik.*` rule on a container
+that carries the label is
+[blocked](routing.md#proximoauth-blocks-the-containers-native-rules) and flagged
+too, one row per host it names.
 
 A container that carries
 [`proximo.transcript`](routing.md#the-proximo-labels) and no host is in the
@@ -323,7 +326,8 @@ shop-api-1  ⚠ not served — the stack's Traefik is not running
 
 A host a `traefik.*` rule on a proximo container matches is listed as served by
 that container, with no qualified host: Traefik's own provider answers it, and
-proximo withdrew its router there (see
+proximo withdrew its router there, unless the container carries `proximo.auth`,
+which blocks the rule (see
 [a host collision is reported](troubleshooting.md#a-host-collision-is-reported)).
 
 `status` is an **inventory**: it answers *what is running*, and it never prints
@@ -402,8 +406,9 @@ so such a tool reads the names here rather than from labels.
   under `collision`, with the claimant that kept it, and keeps `qualified` when
   it still answers there — an entry with neither is a container that lost every
   host it declared. A flagged row (starting, unhealthy, an ambiguous port,
-  no usable `proximo.auth` credential)
-  carries the host as `claimed` with its `warning`; an observed container
+  no usable `proximo.auth` credential, a native rule `proximo.auth` blocks)
+  carries the host as `claimed` with its `warning`, or the `warning` alone for a
+  blocked rule that names no host; an observed container
   carries only its `note`.
 - `scheme` is `https` or `tcp` (an [SNI route](routing.md#proximotcpport--route-tcp-services-by-name-sni)),
   on a served entry; `path` is the [`proximo.path`](routing.md#proximopath--split-one-host-across-containers)

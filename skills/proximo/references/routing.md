@@ -92,10 +92,14 @@ warnings are in the watcher's log, not in `proximo status`.
    (`⚠ not served — proximo.auth has no usable credential`) with the cause. Fix
    the entry it names: see
    [`proximo.auth`](https://filippolmt.github.io/proximo/routing.html#proximo-middlewares--auth-cors-custom-headers).
-5. **Host taken by another container** — `proximo status` lists it with the
+5. **Native rule blocked** — a `403`, with
+   `⚠ the traefik.* rule for … is blocked` in `proximo status`: the container
+   carries `proximo.auth`, which
+   [cannot guard a `traefik.*` rule](https://filippolmt.github.io/proximo/routing.html#proximoauth-blocks-the-containers-native-rules).
+6. **Host taken by another container** — `proximo status` lists it with the
    reason and the winner: see
    [A host collision is reported](https://filippolmt.github.io/proximo/troubleshooting.html#a-host-collision-is-reported).
-6. **Watcher warnings** — anything else (network attach failures, other invalid
+7. **Watcher warnings** — anything else (network attach failures, other invalid
    middleware values) is explained in the watcher log: see
    [Where to read watcher warnings](https://filippolmt.github.io/proximo/troubleshooting.html#where-to-read-watcher-warnings).
 <!-- generated:end -->
