@@ -240,8 +240,8 @@ func TestPlanReservedHost(t *testing.T) {
 		// Traefik matches hosts in any case.
 		"another spelling": {
 			cs:       []container.Summary{app("a", hosts, "Traefik.TEST", port, "80")},
-			rows:     []string{"collision a Traefik.TEST"},
-			warnings: []string{"Traefik.TEST is reserved"},
+			rows:     []string{"collision a traefik.test"},
+			warnings: []string{"traefik.test is reserved"},
 		},
 		"at a path": {
 			cs:       []container.Summary{app("a", hosts, "traefik.test", port, "80", proximoPathLabel, "/api")},
@@ -654,6 +654,58 @@ func TestPlanRejectedNativeRule(t *testing.T) {
 				if rc.safe == "deny-n-id" && !slices.ContainsFunc(rc.denied, func(r denyRule) bool { return r.rule == bad }) {
 					t.Errorf("the rejected rule is not blocked: %+v", rc.denied)
 				}
+			}
+		})
+	}
+}
+
+// TestPlanHostsInAnyCase: Traefik matches a host in any case, so two spellings
+// of one are one claim, wherever the hosts of a label go.
+func TestPlanHostsInAnyCase(t *testing.T) {
+	const hosts, port = proximoHostsLabel, proximoPortLabel
+	peer := PeerNames{Machine: "studio-01", Suffix: "mesh.internal"}
+	for name, tc := range map[string]struct {
+		cs           []container.Summary
+		routes, rows []string
+	}{
+		"two containers": {
+			cs:     []container.Summary{app("a", hosts, "Web.test", port, "80"), app("b", hosts, "web.test", port, "81")},
+			routes: []string{"a web.test a"},
+			rows:   []string{"collision b web.test", "served a web.test"},
+		},
+		"one container": {
+			cs:     []container.Summary{app("a", hosts, "Web.test, web.TEST")},
+			routes: []string{"a web.test a"},
+			rows:   []string{"served a web.test"},
+		},
+		"replicas": {
+			cs:     []container.Summary{app("shop/web-1", hosts, "Web.test", port, "80"), app("shop/web-2", hosts, "web.test", port, "80")},
+			routes: []string{"shop-web web.test,web.shop.test shop-web-1,shop-web-2"},
+			rows:   []string{"served shop-web-1 web.test"},
+		},
+		"TCP routes": {
+			cs:     []container.Summary{app("a", hosts, "DB.test", proximoTCPPortLabel, "1"), app("b", hosts, "db.test", proximoTCPPortLabel, "2")},
+			routes: []string{"a db.test a"},
+			rows:   []string{"collision b db.test", "served a db.test"},
+		},
+		"qualified and peer names": {
+			cs:     []container.Summary{app("shop/api-1", hosts, "Api.TEST", proximoShareLabel, "true")},
+			routes: []string{"shop-api api.test,api.shop.test,api.studio-01.mesh.internal,api.shop.studio-01.mesh.internal shop-api-1"},
+			rows:   []string{"served shop-api-1 api.test"},
+		},
+		"a native rule": {
+			cs:     []container.Summary{app("a", hosts, "WEB.test"), app("n", enableLabel, "true", "traefik.http.routers.n.rule", "Host(`Web.test`)")},
+			routes: []string{"n Web.test"},
+			rows:   []string{"collision a web.test", "served n Web.test"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			routes, rows, _ := planText(planOf(t, peer, append(stackServices(), tc.cs...)...))
+			routes = slices.DeleteFunc(routes, func(s string) bool { return strings.HasPrefix(s, "dashboard ") })
+			rows = slices.DeleteFunc(rows, func(s string) bool { return strings.HasSuffix(s, " traefik.test") })
+			slices.Sort(rows)
+			if !slices.Equal(routes, tc.routes) || !slices.Equal(rows, tc.rows) {
+				t.Errorf("routes = %q, rows = %q, want %q and %q", routes, rows, tc.routes, tc.rows)
 			}
 		})
 	}

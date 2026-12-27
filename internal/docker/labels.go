@@ -128,13 +128,15 @@ func proximoHosts(labels map[string]string) []string {
 }
 
 // splitHosts splits a comma-separated host list into valid and invalid entries.
-// Whitespace is trimmed and empty entries are dropped.
+// Whitespace is trimmed and empty entries are dropped. Traefik matches hosts in
+// any case, so a valid one is lowercased here, once for every reader, and listed
+// once.
 func splitHosts(raw string) (valid, invalid []string) {
 	for _, h := range splitCommaTrim(raw) {
-		if hostnameRe.MatchString(h) {
-			valid = append(valid, h)
-		} else {
+		if !hostnameRe.MatchString(h) {
 			invalid = append(invalid, h)
+		} else if h = strings.ToLower(h); !slices.Contains(valid, h) {
+			valid = append(valid, h)
 		}
 	}
 	return valid, invalid

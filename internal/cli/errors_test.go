@@ -250,6 +250,13 @@ func TestSelect(t *testing.T) {
 		t.Fatalf("host + window + only-problems selected %+v", ids(got))
 	}
 
+	// An access log holds the host as the client sent it.
+	typed := inspect.Exchange{ID: "typed", At: now, Host: "Web.test", Status: 500}
+	got = inspect.Select(append(all, typed), "WEB.test", cutoff, 0, true)
+	if !slices.Equal(ids(got), []string{"typed", "new-broken"}) {
+		t.Errorf("a host matches in any case, got %v", ids(got))
+	}
+
 	got = inspect.Select(all, "", cutoff, 0, false)
 	if len(got) != 3 {
 		t.Errorf("selected %v, want the three inside the window", ids(got))
@@ -296,6 +303,7 @@ func TestContestedHostNote(t *testing.T) {
 	}
 	for host, want := range map[string]string{
 		"api.test":     warnPrefix + "api.test is claimed by more than one container. Ask on the qualified host instead — it is the name a collision cannot move — and see `proximo status`.",
+		"API.test":     warnPrefix + "API.test is claimed by more than one container. Ask on the qualified host instead — it is the name a collision cannot move — and see `proximo status`.",
 		"traefik.test": warnPrefix + "traefik.test is reserved for the Traefik dashboard, and a container claims it too. `proximo status` lists the hosts that container answers on, if any.",
 		"web.test":     "",
 	} {

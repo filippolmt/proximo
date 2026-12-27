@@ -116,6 +116,10 @@ labels:
   land in the container's certificate SANs.
 - Surrounding whitespace is trimmed and empty entries are ignored
   (`app.test,,  ,api.test` → `app.test`, `api.test`).
+- Case does not matter, as in Traefik: a host is lowercased when the label is
+  read and listed once, so `Web.test` and `web.test` are one host. On two
+  containers they are a [Collision](troubleshooting.md#a-host-collision-is-reported),
+  or [replicas](#round-robin-across-replicas) when the rest matches too.
 - Hostnames are validated to a hostname character set; invalid entries are
   rejected and a warning is logged (see
   [where to read watcher warnings](troubleshooting.md#where-to-read-watcher-warnings)) —

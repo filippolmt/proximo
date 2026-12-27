@@ -620,7 +620,7 @@ question, not information.
 
 | Flag | Default | Meaning |
 | --- | --- | --- |
-| `--host` | all | Only this host, e.g. `web.test`. An Incident carries no host, so this keeps the Incidents of the services that served that host's requests rather than dropping every one. |
+| `--host` | all | Only this host, e.g. `web.test`, in any case. An Incident carries no host, so this keeps the Incidents of the services that served that host's requests rather than dropping every one. |
 | `--service` | all | Only this Compose service: its Exchanges **and** its Incidents. Qualified (`shop/worker`) or bare when nothing contests it (`worker`); a contested bare name has its candidates reported rather than one of them chosen. |
 | `--since` | `15m` | A duration back from now (`15m`, `2h`) **or** an absolute RFC 3339 instant (`2026-08-31T10:30:00Z`). There is no cursor and no persisted state: an agent knows when it last looked, proximo does not. |
 | `--limit` | `20` | Most recent N Exchanges, and N Incidents. |

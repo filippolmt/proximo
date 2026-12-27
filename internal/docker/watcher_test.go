@@ -54,6 +54,7 @@ func TestProximoHosts(t *testing.T) {
 		{"multi with whitespace", "app.test, api.test", []string{"app.test", "api.test"}},
 		{"empty and whitespace entries", "app.test,,  ,api.test", []string{"app.test", "api.test"}},
 		{"absent", "", nil},
+		{"any case, once each", "Web.test, api.test, web.TEST, api.test", []string{"web.test", "api.test"}},
 		{"invalid charset dropped", "ok.test, bad host!, also_bad.test", []string{"ok.test"}},
 	}
 	for _, tt := range tests {

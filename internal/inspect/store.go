@@ -8,6 +8,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -241,7 +242,7 @@ func (s *Store) evict() {
 
 // Query narrows what List returns. The zero value holds nothing back.
 type Query struct {
-	Host  string        // exact host match; empty matches any
+	Host  string        // exact host match, in any case; empty matches any
 	Since time.Duration // only Exchanges newer than this; zero means no bound
 	Limit int           // most recent N; zero or less means no bound
 
@@ -305,7 +306,7 @@ func (s *Store) List(q Query) []Exchange {
 func Select(all []Exchange, host string, since time.Time, limit int, onlyProblems bool) []Exchange {
 	out := make([]Exchange, 0, len(all))
 	for _, e := range all {
-		if host != "" && e.Host != host {
+		if host != "" && !strings.EqualFold(e.Host, host) {
 			continue
 		}
 		if !since.IsZero() && e.Activity().Before(since) {
