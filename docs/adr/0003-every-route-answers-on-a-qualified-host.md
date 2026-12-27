@@ -7,6 +7,12 @@ watcher drops the loser by lexicographic order, logs it where nobody looks, and
 `proximo status` omits it entirely. Every fix for that stood on the same
 unanswered question: if proximo may not pick a winner, what does the loser get?
 
+> Amended 2026-12-27 (#217): `traefik.<tld>` is reserved for the stack's
+> dashboard. There proximo does not stand down before an explicit declaration: it
+> refuses a `proximo.hosts` claim and reports it as a Collision. A native
+> `traefik.*` rule naming the host is only reported, because Traefik's own
+> provider serves it. Everything below holds for every other host.
+
 **Decision.** Every route answers on two hosts. The **bare host** (`api.test`) is
 the short name a developer writes, and it is the only contested one. The
 **qualified host** (`api.shop.test`) inserts the route's Namespace — the

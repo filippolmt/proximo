@@ -291,10 +291,17 @@ stack's dashboard. Give the container another `proximo.hosts`.
 - `traefik.test is reserved for the Traefik dashboard; this container answers at
   traefik.shop.test` — the claim was refused, and the rest of the container's
   hosts are served.
+- `traefik.test is reserved for the Traefik dashboard and this container has no
+  host left` — the claim was refused and was the only one, so nothing routes to
+  the container.
 - `traefik.test is reserved for the Traefik dashboard, and a traefik.* rule on
   this container also matches it: proximo cannot withhold that rule` — Traefik
   serves the rule by itself, so it can answer instead of the dashboard. Give the
   rule another host.
+- `traefik.test is reserved for the Traefik dashboard; the traefik.* rule on this
+  container is blocked, because proximo.auth does not apply to it` — the rule is
+  [refused with a `403`](routing.md#proximoauth-blocks-the-containers-native-rules),
+  and the dashboard answers. Give the rule another host.
 
 Two variants of the same line say proximo stood down rather than arbitrated —
 one of the two claims was its own:

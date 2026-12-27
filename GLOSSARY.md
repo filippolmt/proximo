@@ -84,8 +84,9 @@ namespace, and therefore no qualified host.
 _Avoid_: profile, environment, workspace, instance
 
 **Collision**:
-Two containers claiming the same host. proximo reports a collision; it never
-resolves one in favour of a claimant. A collision costs a bare host, not a
+Two containers claiming the same host, or one claiming the host reserved for the
+stack's dashboard. proximo reports a collision; it never resolves one in favour
+of a claimant, except that the reserved host always stays the dashboard's. A collision costs a bare host, not a
 service: every claimant stays reachable at its own qualified host, and only the
 contested bare host is served by one of them. It is scoped to the host, so a
 container losing one host keeps every other host it declared.

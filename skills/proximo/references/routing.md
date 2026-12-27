@@ -54,7 +54,9 @@ Two containers claiming one host — commonly the same service running from two
 worktrees. proximo **reports** a collision and never resolves one: `proximo status`
 lists the claimants and which of them serves the contested bare host. A collision
 costs a bare host, not a service — every claimant stays reachable at its own
-qualified host, and every other host it declared is untouched.
+qualified host, and every other host it declared is untouched. The exception is
+`traefik.<tld>`, reserved for the stack's dashboard: proximo always refuses a
+`proximo.hosts` claim on it, and the container needs another host.
 
 So the fix is a choice, and it is the developer's: stop one claimant, or rename
 its host. Meanwhile, use the qualified host.

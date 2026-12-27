@@ -137,9 +137,12 @@ labels:
 > [native `traefik.*` rule](#native-traefik-labels-backward-compatible) naming it
 > is reported the same way but not withheld, because Traefik serves it without
 > proximo: it can still answer in the dashboard's place until you move it.
+> A native rule that matches the host without naming it, such as a `HostRegexp`
+> or a bare `PathPrefix`, is not reported: proximo reads only the hosts a rule
+> names.
 
 > **Collisions are reported, not resolved.** When two containers claim one bare
-> host, one of them serves it and the other is listed in `proximo status` with
+> host other than the reserved one, one of them serves it and the other is listed in `proximo status` with
 > the reason and the name of the container that won — it keeps every other host
 > it declared and stays reachable at its qualified host. See
 > [a host collision is reported](troubleshooting.md#a-host-collision-is-reported).
@@ -632,7 +635,7 @@ host of the same container is served as usual. `proximo status` flags the rule:
   rule's own, so a more specific rule on another container is still served, and
   another container's rule for the same requests is refused too. The dashboard's
   [reserved host](#proximohosts--opt-in-and-pick-the-hosts) is the exception: the
-  dashboard outranks a block that names it, and answers there itself.
+  dashboard outranks every block that could cover it, and answers there itself.
 
 To authenticate a native rule, drop `proximo.auth` and attach a Traefik
 `basicAuth` middleware to the router with `traefik.*` labels.
