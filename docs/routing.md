@@ -129,9 +129,14 @@ labels:
   withdrawal in `proximo status`.
 
 > **Reserved host.** `traefik.<tld>` (e.g. `traefik.test`) is reserved for the
-> stack's own Traefik dashboard and must not be claimed via `proximo.hosts` —
-> the dashboard route is injected by the watcher on every reconcile, so a
-> container claiming it collides with the stack's router.
+> stack's own Traefik dashboard, whatever the claiming container is called. A
+> container that declares it in `proximo.hosts` never gets it, at any
+> `proximo.path` and as a TCP route too: `proximo status` reports a
+> [Collision](troubleshooting.md#a-host-collision-is-reported), and the
+> container keeps its other hosts, `traefik.<project>.<tld>` included. A
+> [native `traefik.*` rule](#native-traefik-labels-backward-compatible) naming it
+> is reported the same way but not withheld, because Traefik serves it without
+> proximo: it can still answer in the dashboard's place until you move it.
 
 > **Collisions are reported, not resolved.** When two containers claim one bare
 > host, one of them serves it and the other is listed in `proximo status` with
@@ -625,7 +630,9 @@ host of the same container is served as usual. `proximo status` flags the rule:
   the watcher is down, Traefik serves the rule without authentication.
 - **A block matches requests, not containers.** It takes a priority one above the
   rule's own, so a more specific rule on another container is still served, and
-  another container's rule for the same requests is refused too.
+  another container's rule for the same requests is refused too. The dashboard's
+  [reserved host](#proximohosts--opt-in-and-pick-the-hosts) is the exception: the
+  dashboard outranks a block that names it, and answers there itself.
 
 To authenticate a native rule, drop `proximo.auth` and attach a Traefik
 `basicAuth` middleware to the router with `traefik.*` labels.

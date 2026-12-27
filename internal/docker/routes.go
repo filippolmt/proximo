@@ -213,6 +213,9 @@ func servedRoutes(resolved routeResolution, tld string, peer PeerNames) []Route 
 		routes = append(routes, Route{Container: n.name, Host: n.host, URL: "https://" + n.host})
 	}
 	for _, rc := range resolved.kept {
+		if rc.internal {
+			continue // the dashboard's row is dashboardRoutes'
+		}
 		if rc.denied != nil {
 			routes = append(routes, deniedRows(rc)...)
 			continue

@@ -99,6 +99,11 @@ func (p routePlan) withhold(why map[string]string) routePlan {
 func (p *routePlan) settle() {
 	p.warnings = nil
 	rows := dashboardRoutes(p.containers, p.tld)
+	dashboard := dashboardRoute(p.tld)
+	stackDown := len(rows) == 0
+	if !stackDown {
+		dashboard.name = rows[0].Container // the claimant a Collision names
+	}
 	var claims []routedContainer
 	for _, c := range p.candidates {
 		if c.gated == "" {
@@ -113,7 +118,7 @@ func (p *routePlan) settle() {
 	}
 	claims = append(claims, deniedNatives(p.containers)...)
 
-	res := resolveRoutes(append(slices.Clone(claims), dashboardRoute(p.tld)))
+	res := resolveRoutes(append(claims, dashboard))
 	// Safe names are assigned on the resolved set: replicas of one service share
 	// a base, so naming them before the merge would suffix the survivor away from
 	// the stable name it is entitled to.
@@ -125,11 +130,9 @@ func (p *routePlan) settle() {
 	p.routes = append(res.kept, nativeCerts(res.proximoNatives)...)
 
 	rows = append(rows, observedRoutes(p.containers)...)
-	// shortcut: the rows leave the dashboard's own claim out, so a container
-	// claiming its host is listed as served there; #230 makes them read res.
-	rows = append(rows, servedRoutes(resolveRoutes(claims), p.tld, p.peer)...)
+	rows = append(rows, servedRoutes(res, p.tld, p.peer)...)
 	sortRows(rows)
-	if id, _ := findStackContainer(p.containers, traefikRole); id == "" {
+	if stackDown {
 		rows = markStackDown(rows)
 	}
 	p.rows = rows

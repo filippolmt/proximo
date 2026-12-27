@@ -284,6 +284,18 @@ Read it as three facts:
   of the two a different `proximo.hosts`, or simply use the qualified host and
   leave both running.
 
+When the host is `traefik.<tld>`, there is no name order and no other claimant:
+the host is [reserved](routing.md#proximohosts--opt-in-and-pick-the-hosts) for the
+stack's dashboard. Give the container another `proximo.hosts`.
+
+- `traefik.test is reserved for the Traefik dashboard; this container answers at
+  traefik.shop.test` — the claim was refused, and the rest of the container's
+  hosts are served.
+- `traefik.test is reserved for the Traefik dashboard, and a traefik.* rule on
+  this container also matches it: proximo cannot withhold that rule` — Traefik
+  serves the rule by itself, so it can answer instead of the dashboard. Give the
+  rule another host.
+
 Two variants of the same line say proximo stood down rather than arbitrated —
 one of the two claims was its own:
 

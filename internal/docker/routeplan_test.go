@@ -201,8 +201,7 @@ func withHealth(c container.Summary, s container.HealthStatus) container.Summary
 
 // TestRoutingDecisions pins what the Watcher publishes and what status lists
 // for the same containers, one rule per case.
-// Expected results are testdata/routeplan/*.golden. No case claims the
-// dashboard's reserved host: the two sides disagree on it (#230).
+// Expected results are testdata/routeplan/*.golden.
 func TestRoutingDecisions(t *testing.T) {
 	const (
 		hosts, port = proximoHostsLabel, proximoPortLabel
@@ -271,6 +270,13 @@ func TestRoutingDecisions(t *testing.T) {
 			app("shop/rival-1", hosts, "native.test, rival.test", port, "80"),
 			app("guarded", enableLabel, "true", rule, "Host(`guarded.test`)", proximoAuthLabel, "alice:$2y$hash"),
 			app("shop/claims-1", hosts, "guarded.test", port, "80"),
+		}},
+		// Claimed from either side of the dashboard's name, and by a rule whose
+		// deny router the dashboard has to outrank.
+		{name: "reserved-host", cs: []container.Summary{
+			app("a", hosts, "traefik.test", port, "80"),
+			app("shop/web-1", hosts, "traefik.test, web.test", port, "80"),
+			app("guarded", enableLabel, "true", rule, "Host(`traefik.test`)", proximoAuthLabel, "alice:$2y$hash"),
 		}},
 		{name: "tcp", cs: []container.Summary{
 			app("shop/db-1", hosts, "db.test", proximoTCPPortLabel, "5432", proximoInspectLabel, "true", proximoShareLabel, "true"),

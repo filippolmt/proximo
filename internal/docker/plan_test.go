@@ -201,3 +201,175 @@ func TestPlanWithhold(t *testing.T) {
 		t.Errorf("withhold changed the plan it was called on: %q", again)
 	}
 }
+
+// TestPlanReservedHost: traefik.<tld> is the dashboard's before any container
+// is looked at, so no name, path or route kind takes it.
+func TestPlanReservedHost(t *testing.T) {
+	const (
+		hosts, port = proximoHostsLabel, proximoPortLabel
+		dash        = "dashboard traefik.test"
+		dashRow     = "served proximo-traefik-1 traefik.test"
+		reserved    = "traefik.test is reserved for the Traefik dashboard"
+		noneLeft    = reserved + " and this container has no host left — give it a different proximo.hosts"
+		rule        = "traefik.http.routers.r.rule"
+		native      = reserved + ", and a traefik.* rule on this container also matches it: proximo cannot withhold that rule — give it another host"
+		denied      = reserved + "; the traefik.* rule on this container is blocked, because proximo.auth does not apply to it — give it another host"
+	)
+	for name, tc := range map[string]struct {
+		cs           []container.Summary
+		routes, rows []string // besides the dashboard's own
+		warnings     []string // one substring each, in order
+	}{
+		"a name before the dashboard's": {
+			cs:       []container.Summary{app("a", hosts, "traefik.test", port, "80")},
+			rows:     []string{"collision a traefik.test"},
+			warnings: []string{"container a: " + noneLeft},
+		},
+		"a name after the dashboard's": {
+			cs:       []container.Summary{app("z", hosts, "traefik.test", port, "80")},
+			rows:     []string{"collision z traefik.test"},
+			warnings: []string{"container z: " + noneLeft},
+		},
+		"the dashboard route's own name": {
+			cs:       []container.Summary{app("traefik", hosts, "traefik.test", port, "80")},
+			rows:     []string{"collision traefik traefik.test"},
+			warnings: []string{"container traefik: " + noneLeft},
+		},
+		// Traefik matches hosts in any case.
+		"another spelling": {
+			cs:       []container.Summary{app("a", hosts, "Traefik.TEST", port, "80")},
+			rows:     []string{"collision a Traefik.TEST"},
+			warnings: []string{"Traefik.TEST is reserved"},
+		},
+		"at a path": {
+			cs:       []container.Summary{app("a", hosts, "traefik.test", port, "80", proximoPathLabel, "/api")},
+			rows:     []string{"collision a traefik.test"},
+			warnings: []string{noneLeft + ` (path "/api")`},
+		},
+		"other hosts are kept": {
+			cs:       []container.Summary{app("a", hosts, "traefik.test, web.test", port, "80")},
+			routes:   []string{"a web.test a"},
+			rows:     []string{"collision a traefik.test", "served a web.test"},
+			warnings: []string{reserved + "; this container keeps its other hosts"},
+		},
+		// The only name proximo derives for a container is the qualified host,
+		// which always carries the Namespace.
+		"the derived host is not reserved": {
+			cs:       []container.Summary{app("shop/traefik-1", hosts, "traefik.test", port, "80")},
+			routes:   []string{"shop-traefik traefik.shop.test shop-traefik-1"},
+			rows:     []string{"collision shop-traefik-1 traefik.test"},
+			warnings: []string{reserved + "; this container answers at traefik.shop.test"},
+		},
+		"a TCP route": {
+			cs:       []container.Summary{app("a", hosts, "traefik.test, db.test", proximoTCPPortLabel, "5432")},
+			routes:   []string{"a db.test a"},
+			rows:     []string{"collision a traefik.test", "served a db.test"},
+			warnings: []string{reserved},
+		},
+		"a replica set": {
+			cs: []container.Summary{
+				app("shop/web-1", hosts, "traefik.test, web.test", port, "80"),
+				app("shop/web-2", hosts, "web.test, traefik.test", port, "80"),
+			},
+			routes:   []string{"shop-web web.test,traefik.shop.test,web.shop.test shop-web-1,shop-web-2"},
+			rows:     []string{"collision shop-web-1 traefik.test", "served shop-web-1 web.test"},
+			warnings: []string{reserved, "shop-web-2 joins shop-web-1"},
+		},
+		"a starting container": {
+			cs:   []container.Summary{withHealth(app("a", hosts, "traefik.test", port, "80"), container.Starting)},
+			rows: []string{"flagged a traefik.test"},
+		},
+		"a native rule": {
+			cs:       []container.Summary{app("a", enableLabel, "true", rule, "Host(`traefik.test`) || Host(`web.test`)")},
+			routes:   []string{"a web.test"},
+			rows:     []string{"collision a traefik.test", "served a web.test"},
+			warnings: []string{native},
+		},
+		"a native rule on that host alone": {
+			cs:       []container.Summary{app("z", enableLabel, "true", rule, "Host(`Traefik.test.`) && PathPrefix(`/api`)")},
+			rows:     []string{"collision z Traefik.test."},
+			warnings: []string{"Traefik.test. is reserved"},
+		},
+		"a native rule beside a proximo route": {
+			cs:       []container.Summary{app("a", hosts, "web.test, traefik.test", port, "80", enableLabel, "true", rule, "Host(`traefik.test`)")},
+			routes:   []string{"a web.test a"},
+			rows:     []string{"collision a traefik.test", "served a web.test"},
+			warnings: []string{native},
+		},
+		"a native rule on a route withheld": {
+			cs:       []container.Summary{app("a", hosts, "web.test", port, "nope", enableLabel, "true", rule, "Host(`traefik.test`)")},
+			rows:     []string{"collision a traefik.test", "flagged a web.test"},
+			warnings: []string{"invalid proximo.port", native},
+		},
+		"a native TCP rule": {
+			cs:       []container.Summary{app("a", enableLabel, "true", "traefik.tcp.routers.r.rule", "HostSNI(`traefik.test`) || HostSNI(`db.test`)")},
+			rows:     []string{"collision a traefik.test"},
+			warnings: []string{native},
+		},
+		// Traefik's default rule names the container, never a host under the TLD.
+		"a native rule Traefik derives": {
+			cs: []container.Summary{app("traefik.test", enableLabel, "true")},
+		},
+		// The deny router stays, or the rule would be served without authentication.
+		"a native rule asking for auth": {
+			cs:       []container.Summary{app("a", enableLabel, "true", rule, "Host(`traefik.test`)", proximoAuthLabel, "alice:$2y$hash")},
+			routes:   []string{"deny-a-id "},
+			rows:     []string{"collision a traefik.test"},
+			warnings: []string{denied},
+		},
+		"a proximo route asking for auth": {
+			cs:       []container.Summary{app("a", hosts, "traefik.test", port, "80", proximoAuthLabel, "alice")},
+			rows:     []string{"flagged a traefik.test"},
+			warnings: []string{"ignoring invalid credential", "not routed"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := planOf(t, PeerNames{}, append(stackServices(), tc.cs...)...)
+			routes, rows, warnings := planText(p)
+			if want := slices.Sorted(slices.Values(append(tc.routes, dash))); !slices.Equal(routes, want) {
+				t.Errorf("routes = %q, want %q", routes, want)
+			}
+			slices.Sort(rows)
+			if want := slices.Sorted(slices.Values(append(tc.rows, dashRow))); !slices.Equal(rows, want) {
+				t.Errorf("rows = %q, want %q", rows, want)
+			}
+			if !slices.EqualFunc(warnings, tc.warnings, strings.Contains) {
+				t.Errorf("warnings = %q, want %q", warnings, tc.warnings)
+			}
+			for _, r := range p.rows {
+				if r.Collision && r.CollisionOwner != "proximo-traefik-1" {
+					t.Errorf("%s lost %s to %q, want the stack's Traefik", r.Container, r.Host, r.CollisionOwner)
+				}
+			}
+		})
+	}
+}
+
+// TestPlanDashboardOutranksDenyRouters: a deny router on the dashboard's host
+// would refuse the dashboard too, so the dashboard goes above it, and never
+// below the priority Traefik gives it by default.
+func TestPlanDashboardOutranksDenyRouters(t *testing.T) {
+	for _, tc := range []struct {
+		rule, priority string
+		want           int
+	}{
+		{rule: "Host(`traefik.test`)", want: 22}, // 20 for the rule, 21 for its deny router
+		{rule: "Host(`traefik.test`) && PathPrefix(`/x`)", want: 42},
+		{rule: "Host(`traefik.test`)", priority: "1000", want: 1002},
+		{rule: "Host(`traefik.test`)", priority: "1", want: 0},
+		{rule: "Host(`other.test`)", priority: "1000", want: 0},
+	} {
+		p := planOf(t, PeerNames{}, app("a", enableLabel, "true", proximoAuthLabel, "alice:$2y$hash",
+			"traefik.http.routers.r.rule", tc.rule, "traefik.http.routers.r.priority", tc.priority))
+		denied := false
+		for _, rc := range p.routes {
+			denied = denied || rc.denied != nil
+			if rc.internal && rc.priority != tc.want {
+				t.Errorf("%s at %q: the dashboard's priority is %d, want %d", tc.rule, tc.priority, rc.priority, tc.want)
+			}
+		}
+		if !denied {
+			t.Errorf("%s: the deny router is gone", tc.rule)
+		}
+	}
+}

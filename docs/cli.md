@@ -84,8 +84,9 @@ until you `install`.
 With the stack up, Traefik's own **dashboard** is always served at
 `https://traefik.<tld>` — read-only and local-only (no `api.insecure`, no extra
 published port, no credentials), trusted by the local CA like every other
-proximo host. `traefik.<tld>` is **reserved** for the stack; do not assign it to
-your own containers.
+proximo host. `traefik.<tld>` is
+[**reserved**](routing.md#proximohosts--opt-in-and-pick-the-hosts) for the stack:
+a container that claims it does not get it, and `status` reports a Collision.
 
 `up` shares the convergence path with [`update`](#proximo-update), so it also
 applies any pending update — pulling the stack image pinned to the installed CLI

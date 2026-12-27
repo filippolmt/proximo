@@ -198,7 +198,9 @@ The route lives under the stable filename
 reserved `dashboard` id is part of the active set each pass, so stale cleanup
 never collects either file. The watcher learns the TLD from the `PROXIMO_TLD`
 environment variable the compose file passes it (same as the `dns` service),
-falling back to the default TLD. `traefik.<tld>` is reserved for the stack.
+falling back to the default TLD. `traefik.<tld>` is reserved for the
+stack: the route plan gives it to the self-route before containers compete for
+hosts, and reports every claim on it as a Collision.
 
 See [Routing](routing.md) for the label contract that drives all of this.
 

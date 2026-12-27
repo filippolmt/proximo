@@ -126,7 +126,9 @@ bridge shim, and `config` stays on the host. There the TLD is the one of the
 
 **Ask on the qualified host.** Every route answers on two names, and only the
 qualified one stays put: a Collision can move the bare host to another
-container. Put the qualified host in `--host` and in `curl`, and read it from
+container. `traefik.<tld>` is reserved for the stack's dashboard: a container
+claiming it never gets it, and `proximo status` reports a Collision. Put the
+qualified host in `--host` and in `curl`, and read it from
 `proximo status --json` (`qualified`) rather than out of the table. A route
 without `qualified` (the stack's own `traefik.<tld>`, a container outside a
 Compose project) has only its bare host: use `bare`. A tool that

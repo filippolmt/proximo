@@ -326,6 +326,23 @@ func hostsFromLabels(labels map[string]string) []string {
 	return slices.Compact(hosts)
 }
 
+// reservedSNI returns the dashboard's host when a native TCP rule names it:
+// such a router takes the whole connection from the dashboard. proximo reads no
+// other host of a native TCP rule.
+func reservedSNI(labels map[string]string, tld string) []string {
+	for k, v := range labels {
+		if !strings.HasPrefix(k, "traefik.tcp.routers.") || !strings.HasSuffix(k, ".rule") {
+			continue
+		}
+		for _, m := range hostSNIRe.FindAllStringSubmatch(v, -1) {
+			if dashboardRoute(tld).reserves(m[1]) {
+				return []string{dashboardHost(tld)}
+			}
+		}
+	}
+	return nil
+}
+
 // hostsOfRule returns the hosts a Traefik rule names.
 func hostsOfRule(rule string) []string {
 	var hosts []string
