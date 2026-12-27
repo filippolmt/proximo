@@ -102,7 +102,7 @@ func (p *routePlan) settle() {
 	dashboard := dashboardRoute(p.tld)
 	stackDown := len(rows) == 0
 	if !stackDown {
-		dashboard.name = rows[0].Container // the claimant a Collision names
+		dashboard.name = rows[0].Container // the claimant a Collision names; none while the stack is down
 	}
 	var claims []routedContainer
 	for _, c := range p.candidates {

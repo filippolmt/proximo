@@ -40,7 +40,7 @@ type InventoryPeer struct {
 // InventoryCollision is the host a row lost and the claimant that kept it.
 type InventoryCollision struct {
 	Host     string `json:"host"`
-	ServedBy string `json:"served_by"`
+	ServedBy string `json:"served_by,omitempty"`
 }
 
 // NewInventory mirrors the status rows one for one, keeping the names a route

@@ -565,7 +565,6 @@ func (w *Watcher) writeInventory(routes []Route) {
 // redirects to https:// instead of 404ing on :80.
 func dashboardRoute(tld string) routedContainer {
 	return routedContainer{
-		name:     "traefik",
 		safe:     dashboardSafe,
 		hosts:    []string{dashboardHost(tld)},
 		proximo:  true,
@@ -1566,8 +1565,10 @@ func nativeCerts(natives []nativeHost) []routedContainer {
 // (round-robin), the lexicographically-first name representing the group — plain
 // host routes only, since path-scoped routes are never replica-merged. Distinct
 // routes then claim hosts one at a time, so a container losing one host keeps
-// the rest. Native (non-proximo) routes are never merged and never lose a host:
-// Traefik's Docker provider owns them. The plan
+// the rest. Native (non-proximo) routes are never merged and lose no host to a
+// proximo route, since Traefik's Docker provider owns them; on the dashboard's
+// host they are reported and lose their row and certificate, though Traefik
+// still serves the rule. The plan
 // turns its collisions and merges into warnings and rows (routePlan.settle).
 func resolveRoutes(routed []routedContainer) routeResolution {
 	var (
@@ -1632,11 +1633,10 @@ func resolveRoutes(routed []routedContainer) routeResolution {
 		}
 	}
 	type loss struct {
-		group    int
-		host     string
-		owner    string
-		native   bool
-		reserved bool
+		group  int
+		host   string
+		owner  string
+		native bool
 	}
 	var losses []loss
 
@@ -1648,10 +1648,10 @@ func resolveRoutes(routed []routedContainer) routeResolution {
 	nativeRule := map[string]string{}
 	var proximoNatives []nativeHost
 	for i, g := range groups {
+		dashboard.outrank(g.denied)
 		for _, h := range g.natives {
 			if dashboard.reserves(h) {
-				losses = append(losses, loss{group: i, host: h, owner: dashboard.name, native: true, reserved: true})
-				dashboard.outrank(g.denied)
+				losses = append(losses, loss{group: i, host: h, owner: dashboard.name, native: true})
 				continue
 			}
 			nativeRule[h] = g.name
@@ -1679,7 +1679,7 @@ func resolveRoutes(routed []routedContainer) routeResolution {
 				}
 				if !g.internal && dashboard.reserves(h) {
 					if !slices.Contains(g.natives, h) { // reported above
-						losses = append(losses, loss{group: i, host: h, owner: dashboard.name, reserved: true})
+						losses = append(losses, loss{group: i, host: h, owner: dashboard.name})
 					}
 					continue
 				}
@@ -1704,9 +1704,11 @@ func resolveRoutes(routed []routedContainer) routeResolution {
 	// to reach itself at one of them.
 	for _, l := range losses {
 		g := groups[l.group]
-		note := g.collisionNote(l.host, l.owner, l.native, survivors[l.group])
-		if l.reserved {
+		var note string
+		if dashboard.reserves(l.host) {
 			note = g.reservedNote(l.host, l.native, survivors[l.group])
+		} else {
+			note = g.collisionNote(l.host, l.owner, l.native, survivors[l.group])
 		}
 		collisions = append(collisions, hostCollision{name: g.name, host: l.host, path: g.path, owner: l.owner, note: note})
 	}
@@ -1745,13 +1747,19 @@ func (rc routedContainer) collisionNote(h, owner string, nativeRule bool, left [
 	case rc.generated(h):
 		return fmt.Sprintf("qualified host %s withdrawn: %s serves it", h, owner)
 	}
+	return h + " is served by " + owner + rc.leftNote(h, left, "both are in one project, so give one of them a different "+proximoHostsLabel)
+}
+
+// leftNote ends a note on losing host h with what rc still answers at, or with
+// advice when that is nothing.
+func (rc routedContainer) leftNote(h string, left []string, advice string) string {
 	if q := rc.qual[h]; q != "" && slices.Contains(left, q) {
-		return fmt.Sprintf("%s is served by %s; this container answers at %s", h, owner, q)
+		return "; this container answers at " + q
 	}
 	if len(left) > 0 {
-		return fmt.Sprintf("%s is served by %s; this container keeps its other hosts", h, owner)
+		return "; this container keeps its other hosts"
 	}
-	return fmt.Sprintf("%s is served by %s and this container has no host left — both are in one project, so give one of them a different %s", h, owner, proximoHostsLabel)
+	return " and this container has no host left — " + advice
 }
 
 // reserves reports whether h is the host of rc, the dashboard's route. Traefik
@@ -1760,16 +1768,27 @@ func (rc routedContainer) reserves(h string) bool {
 	return rc.internal && strings.EqualFold(strings.TrimSuffix(h, "."), rc.hosts[0])
 }
 
-// outrank raises the dashboard above the deny routers that name its host, which
-// would otherwise refuse the dashboard's own requests too. It opens nothing: the
-// dashboard answers there, never the native rule they block.
+// outrank raises the dashboard above the deny routers that can match its host,
+// whether they name it or not, which would otherwise refuse the dashboard's own
+// requests too. It opens nothing: the dashboard answers there, never the native
+// rule they block.
 func (rc *routedContainer) outrank(denied []denyRule) {
 	for _, r := range denied {
 		// Below the rule's length, Traefik's default already puts it first.
-		if r.priority >= len(routerRule(*rc)) && slices.ContainsFunc(hostsOfRule(r.rule), rc.reserves) {
+		if r.priority >= len(routerRule(*rc)) && rc.mayMatch(r.rule) {
 			rc.priority = max(rc.priority, min(r.priority+1, maxTraefikPriority))
 		}
 	}
+}
+
+// mayMatch reports whether a native rule can match a request for rc's host. It
+// says no only when every alternative of the rule is bound to another host: a
+// needless yes costs nothing, since the dashboard answers on its own host alone.
+func (rc routedContainer) mayMatch(rule string) bool {
+	return strings.Contains(rule, "!") || slices.ContainsFunc(strings.Split(rule, "||"), func(alternative string) bool {
+		hosts := hostsOfRule(alternative)
+		return len(hosts) == 0 || slices.ContainsFunc(hosts, rc.reserves)
+	})
 }
 
 // reservedNote is collisionNote for the dashboard's host. A native rule is only
@@ -1782,13 +1801,7 @@ func (rc routedContainer) reservedNote(h string, nativeRule bool, left []string)
 	case nativeRule:
 		return note + ", and a traefik.* rule on this container also matches it: proximo cannot withhold that rule — give it another host"
 	}
-	if q := rc.qual[h]; q != "" && slices.Contains(left, q) {
-		return note + "; this container answers at " + q
-	}
-	if len(left) > 0 {
-		return note + "; this container keeps its other hosts"
-	}
-	return note + " and this container has no host left — give it a different " + proximoHostsLabel
+	return note + rc.leftNote(h, left, "give it a different "+proximoHostsLabel)
 }
 
 // targetNetworks returns the network IDs Traefik must join to reach a backend,

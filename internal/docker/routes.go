@@ -50,7 +50,8 @@ type Route struct {
 	// collision to its own explanation without pattern-matching prose that is
 	// written for a human.
 	Collision bool
-	// CollisionOwner names the claimant that kept the host, on a Collision row.
+	// CollisionOwner names the claimant that kept the host, on a Collision row:
+	// "" for the dashboard's host while the stack is down.
 	CollisionOwner string
 	// Share is proximo.share on an HTTP route; ShareTCP the same label on a TCP
 	// route, where it is ignored. Peer and PeerQualified are the peer names
@@ -235,6 +236,9 @@ func servedRoutes(resolved routeResolution, tld string, peer PeerNames) []Route 
 	}
 	return routes
 }
+
+// IsDashboardHost reports whether h is the host reserved for the dashboard.
+func IsDashboardHost(h, tld string) bool { return dashboardRoute(tld).reserves(h) }
 
 // dashboardRoutes returns the Traefik dashboard self-route when the stack's
 // Traefik container is running: the row of dashboardRoute, which no

@@ -6,6 +6,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/filippolmt/proximo/internal/docker"
 	"github.com/filippolmt/proximo/internal/inspect"
 	"github.com/filippolmt/proximo/internal/transcript"
 )
@@ -282,5 +283,24 @@ func TestNothingFoundForAHostNamesBothCauses(t *testing.T) {
 	}
 	if !strings.Contains(out, "resolve") {
 		t.Errorf("the message does not offer the second cause\n---\n%s", out)
+	}
+}
+
+// TestContestedHostNote: a Collision sends the reader to the qualified host,
+// except on the dashboard's host, which has none.
+func TestContestedHostNote(t *testing.T) {
+	routes := []docker.Route{
+		{Container: "work-api-1", Host: "api.test", Collision: true},
+		{Container: "a", Host: "traefik.test", Collision: true},
+		{Container: "web", Host: "web.test"},
+	}
+	for host, want := range map[string]string{
+		"api.test":     warnPrefix + "api.test is claimed by more than one container. Ask on the qualified host instead — it is the name a collision cannot move — and see `proximo status`.",
+		"traefik.test": warnPrefix + "traefik.test is reserved for the Traefik dashboard, and a container claims it too. `proximo status` lists the hosts that container answers on, if any.",
+		"web.test":     "",
+	} {
+		if got := contestedHostNote(host, "test", routes); got != want {
+			t.Errorf("%s: %q, want %q", host, got, want)
+		}
 	}
 }

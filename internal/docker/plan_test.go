@@ -345,9 +345,49 @@ func TestPlanReservedHost(t *testing.T) {
 	}
 }
 
-// TestPlanDashboardOutranksDenyRouters: a deny router on the dashboard's host
-// would refuse the dashboard too, so the dashboard goes above it, and never
-// below the priority Traefik gives it by default.
+// TestPlanCollisionsWhileTheStackIsDown: a Collision names the claimant that
+// kept the host only when it is a running container. The dashboard is not one
+// then, so nothing is named.
+func TestPlanCollisionsWhileTheStackIsDown(t *testing.T) {
+	const hosts, port = proximoHostsLabel, proximoPortLabel
+	p := planOf(t, PeerNames{},
+		app("shop/api-1", hosts, "api.test", port, "80"),
+		app("work/api-1", hosts, "api.test, traefik.test", port, "80"))
+	got, err := NewInventory(p.rows).MarshalIndent()
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{
+  "routes": [
+    {
+      "container": "shop-api-1",
+      "claimed": "api.test",
+      "warning": "not served — the stack's Traefik is not running"
+    },
+    {
+      "container": "work-api-1",
+      "collision": {
+        "host": "api.test",
+        "served_by": "shop-api-1"
+      }
+    },
+    {
+      "container": "work-api-1",
+      "collision": {
+        "host": "traefik.test"
+      }
+    }
+  ]
+}
+`
+	if string(got) != want {
+		t.Errorf("inventory = %s\nwant %s", got, want)
+	}
+}
+
+// TestPlanDashboardOutranksDenyRouters: a deny router that can match the
+// dashboard's host would refuse the dashboard too, so the dashboard goes above
+// it, and never below the priority Traefik gives it by default.
 func TestPlanDashboardOutranksDenyRouters(t *testing.T) {
 	for _, tc := range []struct {
 		rule, priority string
@@ -357,7 +397,16 @@ func TestPlanDashboardOutranksDenyRouters(t *testing.T) {
 		{rule: "Host(`traefik.test`) && PathPrefix(`/x`)", want: 42},
 		{rule: "Host(`traefik.test`)", priority: "1000", want: 1002},
 		{rule: "Host(`traefik.test`)", priority: "1", want: 0},
+		// Named or not, the host is matched.
+		{rule: "HostRegexp(`^.+$`)", priority: "1000", want: 1002},
+		{rule: "PathPrefix(`/`)", priority: "1000", want: 1002},
+		{rule: "PathPrefix(`/`)", priority: "19", want: 21}, // its deny router, at 20, ties with the dashboard's default
+		{rule: "PathPrefix(`/`)", want: 0},
+		{rule: "Host(`other.test`) || PathPrefix(`/`)", priority: "1000", want: 1002},
+		{rule: "!Host(`other.test`)", priority: "1000", want: 1002},
+		// Bound to other hosts, it never meets a request for the dashboard.
 		{rule: "Host(`other.test`)", priority: "1000", want: 0},
+		{rule: "(Host(`other.test`) || Host(`more.test`)) && PathPrefix(`/`)", priority: "1000", want: 0},
 	} {
 		p := planOf(t, PeerNames{}, app("a", enableLabel, "true", proximoAuthLabel, "alice:$2y$hash",
 			"traefik.http.routers.r.rule", tc.rule, "traefik.http.routers.r.priority", tc.priority))

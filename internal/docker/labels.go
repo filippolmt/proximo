@@ -105,7 +105,7 @@ func isProximoRoute(labels map[string]string) bool {
 // routing decision, taken once per plan via classify. It returns the hostnames
 // to route, whether routing is via proximo.hosts (vs native traefik.* rules), and any
 // invalid proximo.hosts entries to warn about. Empty hosts means no
-// host-based route. Port resolution is intentionally left to the watcher.
+// host-based route. classify resolves the port.
 func classifyHosts(labels map[string]string) (hosts []string, proximo bool, invalid []string) {
 	if _, isStack := labels[RoleLabel]; isStack {
 		return nil, false, nil
@@ -335,7 +335,7 @@ func reservedSNI(labels map[string]string, tld string) []string {
 			continue
 		}
 		for _, m := range hostSNIRe.FindAllStringSubmatch(v, -1) {
-			if dashboardRoute(tld).reserves(m[1]) {
+			if IsDashboardHost(m[1], tld) {
 				return []string{dashboardHost(tld)}
 			}
 		}
