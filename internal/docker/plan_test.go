@@ -213,6 +213,7 @@ func TestPlanReservedHost(t *testing.T) {
 		noneLeft    = reserved + " and this container has no host left — give it a different proximo.hosts"
 		rule        = "traefik.http.routers.r.rule"
 		native      = reserved + ", and a traefik.* rule on this container also matches it: proximo cannot withhold that rule — give it another host"
+		tcpRule     = reserved + ", which answers there: the traefik.tcp.* rule on this container never does — give it another host"
 		denied      = reserved + "; the traefik.* rule on this container is blocked, because proximo.auth does not apply to it — give it another host"
 	)
 	for name, tc := range map[string]struct {
@@ -303,6 +304,11 @@ func TestPlanReservedHost(t *testing.T) {
 		},
 		"a native TCP rule": {
 			cs:       []container.Summary{app("a", enableLabel, "true", "traefik.tcp.routers.r.rule", "HostSNI(`traefik.test`) || HostSNI(`db.test`)")},
+			rows:     []string{"collision a traefik.test"},
+			warnings: []string{tcpRule},
+		},
+		"a native HTTP rule and a TCP one": {
+			cs:       []container.Summary{app("a", enableLabel, "true", rule, "Host(`traefik.test`)", "traefik.tcp.routers.r.rule", "HostSNI(`traefik.test`)")},
 			rows:     []string{"collision a traefik.test"},
 			warnings: []string{native},
 		},
@@ -402,6 +408,8 @@ func TestPlanDashboardOutranksDenyRouters(t *testing.T) {
 		{rule: "PathPrefix(`/`)", priority: "1000", want: 1002},
 		{rule: "PathPrefix(`/`)", priority: "19", want: 21}, // its deny router, at 20, ties with the dashboard's default
 		{rule: "PathPrefix(`/`)", want: 0},
+		{rule: "Host(`*.test`)", priority: "1000", want: 1002},
+		{rule: `HOST("traefik.test")`, priority: "1000", want: 1002},
 		{rule: "Host(`other.test`) || PathPrefix(`/`)", priority: "1000", want: 1002},
 		{rule: "!Host(`other.test`)", priority: "1000", want: 1002},
 		// Bound to other hosts, it never meets a request for the dashboard.
@@ -419,6 +427,120 @@ func TestPlanDashboardOutranksDenyRouters(t *testing.T) {
 		}
 		if !denied {
 			t.Errorf("%s: the deny router is gone", tc.rule)
+		}
+	}
+}
+
+// TestPlanReadsNativeLabelsAsTraefikDoes: a native rule in any spelling Traefik
+// serves takes its host from a proximo route and gets a row; one it does not
+// serve takes nothing. Every case was tried on a running Traefik v3.8.3.
+func TestPlanReadsNativeLabelsAsTraefikDoes(t *testing.T) {
+	const rule, syntax, plain = "traefik.http.routers.r.rule", "traefik.http.routers.r.rulesyntax", "Host(`x.test`)"
+	for _, tc := range []struct {
+		labels []string
+		served []string // the hosts listed under the native rule
+	}{
+		{[]string{enableLabel, "true", rule, plain}, []string{"x.test"}},
+		{[]string{enableLabel, "1", rule, plain}, []string{"x.test"}},
+		{[]string{enableLabel, "t", rule, plain}, []string{"x.test"}},
+		{[]string{enableLabel, "TRUE", rule, plain}, []string{"x.test"}},
+		{[]string{"traefik.ENABLE", "true", rule, plain}, []string{"x.test"}},
+		{[]string{"traefik.ENABLE", "false", enableLabel, "true", rule, plain}, []string{"x.test"}},
+		{[]string{enableLabel, "true", "traefik.HTTP.Routers.r.Rule", plain}, []string{"x.test"}},
+		{[]string{enableLabel, "true", "Traefik.foo", "", rule, plain}, []string{"x.test"}},
+		{[]string{enableLabel, "true", rule, `Host("x.test")`}, []string{"x.test"}},
+		{[]string{enableLabel, "true", rule, `Host("\x78.test")`}, []string{"x.test"}},
+		{[]string{enableLabel, "true", rule, "HOST(`x.test`)"}, []string{"x.test"}},
+		{[]string{enableLabel, "true", rule, "host(`x.test`)"}, []string{"x.test"}},
+		{[]string{enableLabel, "true", rule, "Host ( `x.test` , )"}, []string{"x.test"}},
+		{[]string{enableLabel, "true", rule, "Host(`X.test`)"}, []string{"X.test"}},
+		{[]string{enableLabel, "true", rule, "Host(`x.test.`)"}, []string{"x.test."}},
+		{[]string{enableLabel, "true", rule, "Host(`x.test`, `y.test`)", syntax, "v2"}, []string{"x.test", "y.test"}},
+		{[]string{enableLabel, "true", rule, "Hostheader(`x.test`)", syntax, "v2"}, []string{"x.test"}},
+
+		{[]string{enableLabel, "yes", rule, plain}, nil},
+		{[]string{enableLabel, "tRue", rule, plain}, nil},
+		{[]string{"traefik.ENABLE", "true", enableLabel, "false", rule, plain}, nil},
+		{[]string{enableLabel, "true", rule, "Host('x.test')"}, nil},
+		{[]string{enableLabel, "true", rule, "hOST(`x.test`)"}, nil},
+		{[]string{enableLabel, "true", rule, "HostHeader(`x.test`)"}, nil},
+		{[]string{enableLabel, "true", rule, "Host(`x.test`, `y.test`)"}, nil},
+		{[]string{enableLabel, "true", rule, "Host(`x.test`, `y.test`)", syntax, "V2"}, nil},
+		{[]string{"Traefik.Enable", "true", enableLabel, "true", rule, plain}, nil},
+		{[]string{enableLabel, "true", "Traefik.http.routers.r.rule", plain}, nil},
+		{[]string{enableLabel, "true", "Traefik.docker.network", "n", rule, plain}, nil},
+		// Served on Traefik's default host, which no row has ever listed.
+		{[]string{enableLabel, "1"}, nil},
+	} {
+		t.Run(strings.Join(tc.labels, " "), func(t *testing.T) {
+			p := planOf(t, PeerNames{}, append(stackServices(), app("n", tc.labels...), app("web", proximoHostsLabel, "x.test"))...)
+			want := []string{"served proximo-traefik-1 traefik.test", "served web x.test"}
+			if tc.served != nil {
+				want[1] = "collision web x.test"
+			}
+			for _, h := range tc.served {
+				want = append(want, "served n "+h)
+			}
+			_, rows, _ := planText(p)
+			slices.Sort(rows)
+			slices.Sort(want)
+			if !slices.Equal(rows, want) {
+				t.Errorf("rows = %q, want %q", rows, want)
+			}
+		})
+	}
+}
+
+// TestPlanBlocksEveryDoubtfulNativeRule: with proximo.auth on the container a
+// rule is blocked even in a spelling Traefik does not serve today.
+func TestPlanBlocksEveryDoubtfulNativeRule(t *testing.T) {
+	const rule = "traefik.http.routers.r.rule"
+	for _, labels := range [][]string{
+		{"Traefik.Enable", "true", rule, "Host(`x.test`)"},
+		{enableLabel, "1", "Traefik.http.routers.r.rule", "Host(`x.test`)"},
+		{enableLabel, "true", rule, "Host('x.test')"},
+		{enableLabel, "true", rule, "Host(`x.test`, `y.test`)"},
+		{enableLabel, "true", rule, "!Host(`x.test`)"},
+		{enableLabel, "true"},
+	} {
+		p := planOf(t, PeerNames{}, app("n", append(labels, proximoAuthLabel, "alice:$2y$hash")...))
+		if !slices.ContainsFunc(p.routes, func(rc routedContainer) bool { return rc.denied != nil }) {
+			t.Errorf("%q: not blocked", labels)
+		}
+	}
+}
+
+// TestPlanReportsNativeTCPRulesOnTheReservedHost: HostSNI in the spellings
+// Traefik v3.8.3 accepts, tried on a running one.
+func TestPlanReportsNativeTCPRulesOnTheReservedHost(t *testing.T) {
+	for _, tc := range []struct {
+		rule, syntax string
+		want         bool
+	}{
+		{rule: "HostSNI(`traefik.test`)", want: true},
+		{rule: "HostSNI ( `Traefik.test.` )", want: true},
+		{rule: `HOSTSNI("tr\x61efik.test")`, want: true},
+		{rule: "Hostsni(`traefik.test`)", want: true},
+		{rule: "HostSNI(`db.test`, `traefik.test`)", syntax: "v2", want: true},
+		{rule: "HostSNI(`db.test`, `traefik.test`)"},
+		{rule: "HostSNI('traefik.test')"},
+		{rule: "hostSNI(`traefik.test`)"},
+		{rule: "HostSNI(`db.test`)"},
+	} {
+		p := planOf(t, PeerNames{}, append(stackServices(), app("a", enableLabel, "1",
+			"traefik.TCP.Routers.r.Rule", tc.rule, "traefik.tcp.routers.r.ruleSyntax", tc.syntax))...)
+		if got := slices.ContainsFunc(p.rows, func(r Route) bool { return r.Collision }); got != tc.want {
+			t.Errorf("%s %s: Collision = %v, want %v", tc.rule, tc.syntax, got, tc.want)
+		}
+	}
+}
+
+// TestObservedReadsNativeLabelsAsTraefikDoes: an event carries labels alone, and
+// a container is observed when they route it.
+func TestObservedReadsNativeLabelsAsTraefikDoes(t *testing.T) {
+	for v, want := range map[string]bool{"true": true, "1": true, "t": true, "yes": false, "false": false, "": false} {
+		if got := isObserved(map[string]string{enableLabel: v}); got != want {
+			t.Errorf("enable=%q: observed = %v, want %v", v, got, want)
 		}
 	}
 }

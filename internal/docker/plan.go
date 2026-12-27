@@ -157,7 +157,7 @@ func (c candidate) withheldRows() []Route {
 		default:
 			r.Note = c.info.port.hint()
 		}
-		if c.gated == "" && slices.Contains(c.rc.natives, host) {
+		if c.gated == "" && slices.ContainsFunc(c.rc.natives, func(n string) bool { return hostKey(n) == hostKey(host) }) {
 			r.Note += "; Traefik still serves it through this container's own traefik.* rule"
 		}
 		rows = append(rows, r)

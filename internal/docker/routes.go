@@ -238,7 +238,11 @@ func servedRoutes(resolved routeResolution, tld string, peer PeerNames) []Route 
 }
 
 // IsDashboardHost reports whether h is the host reserved for the dashboard.
-func IsDashboardHost(h, tld string) bool { return dashboardRoute(tld).reserves(h) }
+func IsDashboardHost(h, tld string) bool { return hostKey(h) == hostKey(dashboardHost(tld)) }
+
+// hostKey is a host as Traefik compares it: in any case, with or without the
+// trailing dot.
+func hostKey(h string) string { return strings.ToLower(strings.TrimSuffix(h, ".")) }
 
 // dashboardRoutes returns the Traefik dashboard self-route when the stack's
 // Traefik container is running: the row of dashboardRoute, which no
