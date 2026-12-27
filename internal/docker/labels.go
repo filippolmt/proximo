@@ -2,6 +2,7 @@ package docker
 
 import (
 	"regexp"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -324,7 +325,9 @@ func hostsFromLabels(labels map[string]string) []string {
 			}
 		}
 	}
-	return hosts
+	// Two routers may name one host, and a map has no order.
+	slices.Sort(hosts)
+	return slices.Compact(hosts)
 }
 
 // safeBase names a route for its files and router id. Inside a Compose project

@@ -545,7 +545,7 @@ func (w *Watcher) reconcile(ctx context.Context) error {
 	}
 
 	w.syncDynamic(routed)
-	w.syncCerts(routed)
+	w.syncCerts(append(routed, nativeCerts(res.proximoNatives)...))
 	// The same rows `proximo status` prints, from the same classifier and the
 	// same inspections; the peer names are the ones this pass served.
 	w.writeInventory(routesOf(ctx, inspect, containers, w.tld, w.peer.Names(), unhashed))
@@ -1638,7 +1638,23 @@ type routeResolution struct {
 }
 
 // nativeHost is a host a traefik.* rule on container name matches.
-type nativeHost struct{ name, host string }
+type nativeHost struct{ name, id, host string }
+
+// nativeCerts groups the native hosts by container, as the entries syncCerts
+// issues for: Traefik serves the rule, but only the watcher issues certificates.
+// Kept apart from the container's own route, whose hosts exclude them; the id
+// keeps the file name clear of that route's.
+func nativeCerts(natives []nativeHost) []routedContainer {
+	hosts := map[string][]string{}
+	for _, n := range natives {
+		hosts[n.id] = append(hosts[n.id], n.host)
+	}
+	var out []routedContainer
+	for id, hs := range hosts {
+		out = append(out, routedContainer{safe: "native-" + short(id), hosts: hs})
+	}
+	return out
+}
 
 // resolveRoutes merges replica containers and settles host collisions.
 // Containers with identical routing config (see replicaKey) but different
@@ -1714,7 +1730,7 @@ func resolveRoutes(routed []routedContainer) routeResolution {
 		for _, h := range g.natives {
 			nativeRule[h] = g.name
 			if g.proximo {
-				proximoNatives = append(proximoNatives, nativeHost{name: g.name, host: h})
+				proximoNatives = append(proximoNatives, nativeHost{name: g.name, id: g.id, host: h})
 			}
 		}
 	}

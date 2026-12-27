@@ -7,6 +7,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"log"
+	"maps"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -2168,4 +2169,73 @@ func TestSyncCertsDefaultFallsBackToALeaf(t *testing.T) {
 	if !strings.Contains(string(tlsYAML), want) || strings.Contains(string(tlsYAML), defaultKeyFile) {
 		t.Errorf("default store should fall back to the app leaf:\n%s", tlsYAML)
 	}
+}
+
+// TestNativeHostOfProximoContainerGetsACertificate: Traefik serves a
+// container's traefik.* rule, but the certificate is the watcher's to issue,
+// whatever became of the container's proximo route.
+func TestNativeHostOfProximoContainerGetsACertificate(t *testing.T) {
+	for name, tc := range map[string]struct {
+		extra map[string]string
+		want  []string // every host some listed certificate must cover
+	}{
+		"same host":            {map[string]string{proximoHostsLabel: "app.test"}, []string{"app.test"}},
+		"same host and others": {map[string]string{proximoHostsLabel: "app.test, b.test"}, []string{"app.test", "b.test"}},
+		"another host":         {map[string]string{proximoHostsLabel: "b.test"}, []string{"app.test", "b.test"}},
+		"proximo withheld":     {map[string]string{proximoHostsLabel: "app.test", proximoPortLabel: "nope"}, []string{"app.test"}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			labels := map[string]string{
+				proximoPortLabel: "80", enableLabel: "true",
+				"traefik.http.routers.app.rule": "Host(`app.test`)",
+			}
+			maps.Copy(labels, tc.extra)
+			traefik := container.Summary{ID: "traefikcid", Names: []string{"/traefik"}, Labels: map[string]string{RoleLabel: traefikRole}}
+			f := newFakeDocker()
+			f.containers = []container.Summary{traefik, {ID: "appcid", Names: []string{"/app"}, Labels: labels}}
+			w := testWatcher(t)
+			w.cli = f
+			// covered lists the hosts of every certificate Traefik is told of.
+			covered := func() (hosts []string) {
+				if err := w.reconcile(t.Context()); err != nil {
+					t.Fatal(err)
+				}
+				raw, err := os.ReadFile(filepath.Join(w.dynamicDir, "proximo-tls.yml"))
+				if err != nil {
+					t.Fatal(err)
+				}
+				for _, m := range regexp.MustCompile(`- certFile: (\S+)`).FindAllStringSubmatch(string(raw), -1) {
+					block, _ := pem.Decode(mustRead(t, m[1]))
+					cert, err := x509.ParseCertificate(block.Bytes)
+					if err != nil {
+						t.Fatal(err)
+					}
+					hosts = append(hosts, cert.DNSNames...)
+				}
+				return hosts
+			}
+			got := covered()
+			for _, h := range tc.want {
+				if !slices.Contains(got, h) {
+					t.Errorf("no certificate covers %s: %v", h, got)
+				}
+			}
+			f.containers = f.containers[:1]
+			if got := covered(); !slices.Equal(got, []string{"traefik.test"}) {
+				t.Errorf("certificates left once the container is gone: %v", got)
+			}
+			if crts, _ := filepath.Glob(filepath.Join(w.dynamicDir, "certs", "*.crt")); len(crts) != 1 {
+				t.Errorf("certificate files left once the container is gone: %v", crts)
+			}
+		})
+	}
+}
+
+func mustRead(t *testing.T, path string) []byte {
+	t.Helper()
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return raw
 }
