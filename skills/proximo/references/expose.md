@@ -48,6 +48,9 @@ and it is already diagnosable — no label needed: [`transcript.md`](transcript.
   the prefix already removed.
 - A plain `http://` visit should land on HTTPS → `proximo.redirect=true`. It is
   opt-in and answers 302.
+- The page must ask for a login → `proximo.auth=user:password`. With no usable
+  credential the route is withheld, never served open, and `proximo status` says
+  why.
 - The service is not HTTP — a database, gRPC, MQTT → `proximo.tcp.port`. SNI
   routes by host alone, so give each TCP service its own host.
 - The developer wants to see what the browser reports on this page →
@@ -65,7 +68,7 @@ and it is already diagnosable — no label needed: [`transcript.md`](transcript.
 | `proximo.path` | no | — | Path **prefix** (must start with `/`) scoping the routes, so several containers can share one host on distinct prefixes. Invalid values skip the container. |
 | `proximo.path.strip` | no | `false` | Strip the matched prefix before the backend (so `/api/users` arrives as `/users`). Truthy: `true`/`1`/`yes`. |
 | `proximo.health` | no | `true` | Gate routing on the container's Docker healthcheck: a container that declares one is routed only while `healthy`. Set to `false`/`0`/`no` to route as soon as it is running. No effect on containers without a healthcheck. |
-| `proximo.auth` | no | — | Require HTTP basic auth. Comma-separated `user:password` pairs; plaintext passwords are hashed on disk. A pair missing `:` is skipped with a warning. |
+| `proximo.auth` | no | — | Require HTTP basic auth. Comma-separated `user:password` pairs; plaintext passwords are hashed on disk and at most 72 bytes long. An invalid pair is skipped with a warning; with no valid pair left, a blank label included, the route is **not served**. HTTP-only; ignored with a warning on TCP routes. |
 | `proximo.cors` | no | — | Add CORS response headers. `true` for permissive CORS, or a comma-separated allowed-origin list. A blank value is skipped with a warning. |
 | `proximo.header.<Name>` | no | — | Add a custom response header `<Name>: <value>`. Repeatable; an invalid header name is skipped with a warning. |
 | `proximo.inspect` | no | `false` | Serve the container's HTTP routes through the Inspection hop, which injects a reporting agent into HTML responses and records what the browser reports. Truthy: `true`/`1`/`yes`. HTTP-only; ignored on TCP routes and on replica sets. See [Inspection](https://filippolmt.github.io/proximo/observability.html#inspection--what-the-browser-saw). |

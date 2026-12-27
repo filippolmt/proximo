@@ -37,6 +37,9 @@ const (
 	// container.
 	networkLabel = "traefik.docker.network"
 
+	// bridgeNetwork is Docker's default network, joined by a container that names none.
+	bridgeNetwork = "bridge"
+
 	// composeProjectLabel and ComposeServiceLabel carry the Project a container
 	// belongs to. The project name is the route's Namespace (the label inserted
 	// into the qualified host); the service name, with it, names the route's
@@ -159,12 +162,14 @@ type routedContainer struct {
 	mw       middlewareSet     // curated proximo middlewares (auth/cors/headers) attached to the router
 	tcpPorts []int             // TCP backend ports (proximo.tcp.port/.ports); non-empty makes the container TCP-routed instead of HTTP
 	tcpTLS   string            // TCP TLS mode: tcpTLSTerminate (default) or tcpTLSPassthrough (only meaningful when tcpPorts is set)
-	servers  []string          // backend container names for the load balancer; read via backends(), never directly (nil means the single backend rc.name; >1 => round-robin replicas)
+	addr     string            // the container's address on Docker's default bridge when that is how it is reached; "" when its name resolves. Read via backend()
+	servers  []string          // backend hosts for the load balancer; read via backends(), never directly (nil means the single backend rc.backend(); >1 => round-robin replicas)
 	ns       string            // Namespace: the Compose project name (see namespaceOf); "" outside a project
 	service  string            // Compose service name; with ns it names the route's files (see safeBase)
 	qual     map[string]string // declared host -> the qualified host derived from it; nil when there is no Namespace. Written once by qualifyHosts and never mutated after.
 	natives  []string          // hosts a native traefik.* router rule on this container claims; Traefik's Docker provider routes them, so proximo never stands a second router on one
 	share    bool              // true when proximo.share asks for the route to be served on its peer names too (HTTP routes only)
+	denied   []denyRule        // native rules the watcher blocks, on an entry of deniedNatives only
 	peer     []string          // the peer names served, derived after resolution; never merged into hosts, which feed the local CA's SANs and the Collision detector
 }
 
@@ -225,6 +230,13 @@ func (rc routedContainer) servedQualified(h string) string {
 	return ""
 }
 
+// nativeClaims is what is left of a route proximo does not serve: the hosts its
+// own traefik.* rule claims, which Traefik's Docker provider serves regardless.
+// With no host of its own it takes part in resolveRoutes and is never kept.
+func (rc routedContainer) nativeClaims() routedContainer {
+	return routedContainer{name: rc.name, id: rc.id, proximo: true, natives: rc.natives}
+}
+
 // Invariant (enforced at the sole constructor, classify): a routedContainer is
 // either TCP-routed (tcpPorts non-empty; port/path/strip are then unused and
 // tcpTLS is one of tcpTLSTerminate/tcpTLSPassthrough) or HTTP-routed. Direct
@@ -236,15 +248,24 @@ func (rc routedContainer) servedQualified(h string) string {
 // HTTP-only concepts that do not apply to it.
 func (rc routedContainer) isTCP() bool { return len(rc.tcpPorts) > 0 }
 
-// backends returns the backend container names for rc's load balancer: the
+// backend is the host the container is reached at: its name, or its address on
+// the default bridge.
+func (rc routedContainer) backend() string {
+	if rc.addr != "" {
+		return rc.addr
+	}
+	return rc.name
+}
+
+// backends returns the backend hosts for rc's load balancer: the
 // merged replica set when resolveRoutes grouped several containers under
-// this route, or just rc.name for a lone container. A single backend renders
+// this route, or just rc.backend() for a lone container. A single backend renders
 // identically to the pre-replica model.
 func (rc routedContainer) backends() []string {
 	if len(rc.servers) > 0 {
 		return rc.servers
 	}
-	return []string{rc.name}
+	return []string{rc.backend()}
 }
 
 // dockerAPI is the narrow slice of the Docker client the watcher depends on —
@@ -455,7 +476,7 @@ func (w *Watcher) reconcile(ctx context.Context) error {
 	traefikID, traefikNets := findStackContainer(containers, traefikRole)
 	if traefikID == "" {
 		// Traefik not running yet: the inventory says every route is down.
-		w.writeInventory(routesOf(ctx, inspect, containers, w.tld, PeerNames{}))
+		w.writeInventory(routesOf(ctx, inspect, containers, w.tld, PeerNames{}, nil))
 		// No route is served, so the warnings no longer hold: say them again
 		// when Traefik is back.
 		w.loggedWarnings = map[string]bool{}
@@ -468,6 +489,7 @@ func (w *Watcher) reconcile(ctx context.Context) error {
 
 	desired := map[string]bool{}
 	inspectDesired := map[string]bool{}
+	unhashed := map[string]string{}
 	var routed []routedContainer
 	for _, c := range containers {
 		if !isRouted(c) {
@@ -490,10 +512,16 @@ func (w *Watcher) reconcile(ctx context.Context) error {
 				inspectDesired[netID] = true
 			}
 		}
-		if rc, ok := w.buildRouted(ctx, inspect, c); ok {
-			routed = append(routed, rc)
+		rc, ok, why := w.buildRouted(ctx, inspect, c)
+		if why != "" {
+			unhashed[c.ID] = why
 		}
+		if !ok {
+			rc = rc.nativeClaims()
+		}
+		routed = append(routed, rc)
 	}
+	routed = append(routed, deniedNatives(containers)...)
 	// The dashboard self-route is rebuilt every pass, independently of the
 	// container list: the Traefik container itself stays excluded by
 	// isRouted/classifyHosts (proximo.role), so it can never reach this path
@@ -518,6 +546,13 @@ func (w *Watcher) reconcile(ctx context.Context) error {
 	for _, c := range res.collisions {
 		warnOnce("container %s: %s (path %q)", c.name, c.note, c.path)
 	}
+	for _, rc := range routed {
+		if rc.denied != nil {
+			for _, r := range deniedRows(rc) {
+				warnOnce("container %s: %s", rc.name, r.Note)
+			}
+		}
+	}
 	for _, m := range res.merges {
 		warnOnce("container %s joins %s as a round-robin replica on host %q (identical host and backend); traffic is balanced across them", m.member, m.rep, m.host)
 	}
@@ -532,10 +567,10 @@ func (w *Watcher) reconcile(ctx context.Context) error {
 	}
 
 	w.syncDynamic(routed)
-	w.syncCerts(routed)
+	w.syncCerts(append(routed, nativeCerts(res.proximoNatives)...))
 	// The same rows `proximo status` prints, from the same classifier and the
 	// same inspections; the peer names are the ones this pass served.
-	w.writeInventory(routesOf(ctx, inspect, containers, w.tld, w.peer.Names()))
+	w.writeInventory(routesOf(ctx, inspect, containers, w.tld, w.peer.Names(), unhashed))
 	return nil
 }
 
@@ -653,6 +688,7 @@ func classify(ctx context.Context, inspect inspector, c container.Summary, tld s
 	info := classifyInfo{invalidHosts: invalid}
 	rc := routedContainer{
 		name:     primaryName(c),
+		addr:     bridgeAddr(c),
 		id:       c.ID,
 		hosts:    hosts,
 		proximo:  proximo,
@@ -667,7 +703,14 @@ func classify(ctx context.Context, inspect inspector, c container.Summary, tld s
 	// or not proximo also routes this container, so the hosts it claims are
 	// recorded even on the proximo branch: a container carrying both schemes
 	// would otherwise stand two routers on one host.
-	if strings.EqualFold(c.Labels[enableLabel], "true") {
+	// A container asking for proximo.auth has its native rules blocked instead:
+	// deniedNatives makes that claim, and a container with nothing but them is
+	// not a route.
+	if _, asked := c.Labels[proximoAuthLabel]; asked {
+		if !proximo {
+			return rc, false, info
+		}
+	} else if strings.EqualFold(c.Labels[enableLabel], "true") {
 		rc.natives = hostsFromLabels(c.Labels)
 	}
 	// Every proximo route answers on its qualified host as well as its bare one,
@@ -700,7 +743,7 @@ func classify(ctx context.Context, inspect inspector, c container.Summary, tld s
 			// proximo.auth to guard a TCP service would otherwise be silently
 			// exposed — and drop them so they never leak into the route or its
 			// replica identity.
-			if !rc.mw.empty() {
+			if !rc.mw.empty() || info.middleware.authUnusable != "" {
 				info.tcpIgnoredHTTP = append(info.tcpIgnoredHTTP, "middlewares (auth/cors/headers)")
 			}
 			if strings.TrimSpace(c.Labels[proximoPathLabel]) != "" {
@@ -734,6 +777,10 @@ func classify(ctx context.Context, inspect inspector, c container.Summary, tld s
 		rc.inspect = isProximoInspect(c.Labels)
 		rc.share = isTruthyLabel(c.Labels, proximoShareLabel)
 
+		if info.middleware.authUnusable != "" {
+			return rc, false, info
+		}
+
 		port, ok, res := resolveBackendPort(ctx, inspect, c)
 		if !ok {
 			info.portFailed = true
@@ -746,10 +793,12 @@ func classify(ctx context.Context, inspect inspector, c container.Summary, tld s
 }
 
 // buildRouted is the watcher's thin wrapper over classify: it resolves ports
-// through the watcher's Docker client and logs the diagnostics classify returns.
-// ok=false means the container gets no route/cert (e.g. ambiguous port, or a
-// native container with no Host rule).
-func (w *Watcher) buildRouted(ctx context.Context, inspect inspector, c container.Summary) (routedContainer, bool) {
+// through the watcher's Docker client, logs the diagnostics classify returns and
+// hashes the basic-auth passwords. ok=false means the container gets no
+// route/cert (e.g. ambiguous port, no usable proximo.auth credential, or a
+// native container with no Host rule). unhashed is the note for a route withheld
+// because no password could be hashed, the one cause classify cannot see.
+func (w *Watcher) buildRouted(ctx context.Context, inspect inspector, c container.Summary) (rc routedContainer, ok bool, unhashed string) {
 	rc, ok, info := classify(ctx, inspect, c, w.tld)
 	for _, h := range info.invalidHosts {
 		log.Printf("proximo watcher: container %s: ignoring invalid host %q in %s", rc.name, h, proximoHostsLabel)
@@ -776,15 +825,31 @@ func (w *Watcher) buildRouted(ctx context.Context, inspect inspector, c containe
 		log.Printf("proximo watcher: container %s: %s set on a TCP route but ignored — SNI routing has no HTTP layer; remove the label or drop %s if you need HTTP middlewares/path", rc.name, lbl, proximoTCPPortLabel)
 	}
 	logMiddlewareWarnings(rc.name, info.middleware)
-	return rc, ok
+	if info.middleware.authUnusable != "" && !rc.isTCP() {
+		log.Printf("proximo watcher: container %s: not routed: %s", rc.name, info.middleware.authUnusable)
+	}
+	// Hashed here rather than when the router is written, so a route left with no
+	// credential is withheld from every step that follows: router, certificate,
+	// peer names, host claims.
+	if ok && len(rc.mw.auth) > 0 {
+		w.materializeAuth(&rc)
+		if len(rc.mw.auth) == 0 {
+			unhashed = authUnusableNote("no password could be hashed")
+			log.Printf("proximo watcher: container %s: not routed: %s", rc.name, unhashed)
+			return rc, false, unhashed
+		}
+	}
+	return rc, ok, ""
 }
 
 // logMiddlewareWarnings logs (watcher-side) each per-middleware validation
-// failure: a malformed auth pair, a blank CORS value, or an invalid header name.
-// Each leaves the container's routing and its other middlewares intact.
+// failure: an unusable auth entry, a blank CORS value, or an invalid header name.
+// Each drops that one entry and leaves the other middlewares intact; a
+// proximo.auth left with no credential also withholds the route, which
+// buildRouted logs.
 func logMiddlewareWarnings(name string, info middlewareInfo) {
-	for _, pair := range info.invalidAuth {
-		log.Printf("proximo watcher: container %s: ignoring invalid %s entry %q (want user:password); other routing unaffected", name, proximoAuthLabel, pair)
+	for _, why := range info.invalidAuth {
+		log.Printf("proximo watcher: container %s: ignoring invalid credential in %s, %s", name, proximoAuthLabel, why)
 	}
 	if info.emptyCors {
 		log.Printf("proximo watcher: container %s: ignoring blank %s (want true or an origin list); other routing unaffected", name, proximoCorsLabel)
@@ -870,16 +935,23 @@ func portFromExposed(ports network.PortSet) (port, count int, ok bool) {
 }
 
 // syncDynamic writes one Traefik dynamic config file per proximo-routed
-// container (HTTP router + service) and removes stale files for containers that
+// container (HTTP router + service) and per container with denied native rules,
+// and removes stale files for containers that
 // are no longer routed.
 func (w *Watcher) syncDynamic(routed []routedContainer) {
 	active := map[string]bool{}
 	for _, rc := range routed {
-		if !rc.proximo {
+		if !rc.proximo && rc.denied == nil {
 			continue
 		}
+		config := renderRouter(rc)
+		if rc.denied != nil {
+			config = renderDeny(rc)
+		}
+		// Traefik runs the file as a Go template before parsing it as YAML. A
+		// "{{" can only come from a label, inside a double-quoted string.
+		config = bytes.ReplaceAll(config, []byte("{{"), []byte(`\x7b\x7b`))
 		active[rc.safe] = true
-		w.materializeAuth(&rc)
 		path := filepath.Join(w.dynamicDir, routerFilePrefix+rc.safe+".yml")
 		if rc.internal {
 			// The dashboard self-route lives under its own stable filename,
@@ -887,7 +959,7 @@ func (w *Watcher) syncDynamic(routed []routedContainer) {
 			// never collect it.
 			path = filepath.Join(w.dynamicDir, dashboardFile)
 		}
-		if err := writeFileIfChanged(path, renderRouter(rc), 0o644); err != nil {
+		if err := writeFileIfChanged(path, config, 0o644); err != nil {
 			log.Printf("proximo watcher: write router config %s: %v", rc.safe, err)
 		}
 	}
@@ -910,7 +982,8 @@ func (w *Watcher) syncDynamic(routed []routedContainer) {
 // bcrypt hash (the form Traefik's basicAuth consumes), passing through secrets
 // already in htpasswd hash form. Hashes are cached per plaintext so the emitted
 // router file is byte-stable across reconciles (see Watcher.authHashes). A
-// hashing failure drops that one credential with a warning, leaving the rest.
+// hashing failure drops that one credential with a warning, leaving the rest;
+// the caller withholds a route left with none.
 func (w *Watcher) materializeAuth(rc *routedContainer) {
 	kept := rc.mw.auth[:0]
 	for _, c := range rc.mw.auth {
@@ -923,7 +996,7 @@ func (w *Watcher) materializeAuth(rc *routedContainer) {
 		if !ok {
 			b, err := bcrypt.GenerateFromPassword([]byte(c.secret), bcrypt.DefaultCost)
 			if err != nil {
-				log.Printf("proximo watcher: container %s: hashing %s password for %q: %v; credential dropped", rc.name, proximoAuthLabel, c.user, err)
+				log.Printf("proximo watcher: container %s: hashing a %s password: %v; credential dropped", rc.name, proximoAuthLabel, err)
 				continue
 			}
 			h = string(b)
@@ -1546,7 +1619,7 @@ type hostCollision struct {
 // replicaKey identifies containers that back the same logical service — same
 // hosts, port (HTTP or TCP), path, middlewares, redirect and TLS mode — so they
 // can be merged into one round-robin route. It is the rendered router config with
-// the backend identity (name/safe/servers) neutralized: two containers are
+// the backend identity (name/addr/safe/servers) neutralized: two containers are
 // replicas exactly when they would produce byte-identical routers except for the
 // backend server. Deriving the key from renderRouter keeps it in lockstep with
 // what actually affects a route, so any field rendered into the router config can
@@ -1556,6 +1629,7 @@ type hostCollision struct {
 func replicaKey(rc routedContainer) string {
 	norm := rc
 	norm.name = "\x00"
+	norm.addr = ""
 	norm.safe = "\x00"
 	norm.servers = nil
 	// Host order must not affect replica identity: two containers listing the same
@@ -1603,7 +1677,23 @@ type routeResolution struct {
 }
 
 // nativeHost is a host a traefik.* rule on container name matches.
-type nativeHost struct{ name, host string }
+type nativeHost struct{ name, id, host string }
+
+// nativeCerts groups the native hosts by container, as the entries syncCerts
+// issues for: Traefik serves the rule, but only the watcher issues certificates.
+// Kept apart from the container's own route, whose hosts exclude them; the id
+// keeps the file name clear of that route's.
+func nativeCerts(natives []nativeHost) []routedContainer {
+	hosts := map[string][]string{}
+	for _, n := range natives {
+		hosts[n.id] = append(hosts[n.id], n.host)
+	}
+	var out []routedContainer
+	for id, hs := range hosts {
+		out = append(out, routedContainer{safe: "native-" + short(id), hosts: hs})
+	}
+	return out
+}
 
 // resolveRoutes merges replica containers and settles host collisions.
 // Containers with identical routing config (see replicaKey) but different
@@ -1634,17 +1724,18 @@ func resolveRoutes(routed []routedContainer) routeResolution {
 	var groups []*routedContainer
 	byKey := map[string]*routedContainer{}
 	for _, rc := range sorted {
-		if !rc.proximo || rc.path != "" {
+		// A route withheld down to its native claims has no host to balance.
+		if !rc.proximo || rc.path != "" || len(rc.hosts) == 0 {
 			g := rc
 			if rc.proximo {
-				g.servers = []string{rc.name}
+				g.servers = []string{rc.backend()}
 			}
 			groups = append(groups, &g)
 			continue
 		}
 		key := replicaKey(rc)
 		if g, ok := byKey[key]; ok {
-			g.servers = append(g.servers, rc.name)
+			g.servers = append(g.servers, rc.backend())
 			// A replica set is shared as one route: the peer names point at the
 			// service, so it is shared when any replica asks.
 			g.share = g.share || rc.share
@@ -1652,7 +1743,7 @@ func resolveRoutes(routed []routedContainer) routeResolution {
 			continue
 		}
 		g := rc
-		g.servers = []string{rc.name}
+		g.servers = []string{rc.backend()}
 		byKey[key] = &g
 		groups = append(groups, &g)
 	}
@@ -1678,7 +1769,7 @@ func resolveRoutes(routed []routedContainer) routeResolution {
 		for _, h := range g.natives {
 			nativeRule[h] = g.name
 			if g.proximo {
-				proximoNatives = append(proximoNatives, nativeHost{name: g.name, host: h})
+				proximoNatives = append(proximoNatives, nativeHost{name: g.name, id: g.id, host: h})
 			}
 		}
 	}
@@ -1739,7 +1830,7 @@ func resolveRoutes(routed []routedContainer) routeResolution {
 			continue
 		}
 		if len(survivors[i]) == 0 {
-			continue // every host it asked for went to another claimant
+			continue // withheld, or every host it asked for went to another claimant
 		}
 		g.hosts = survivors[i]
 		kept = append(kept, *g)
@@ -1771,7 +1862,8 @@ func (rc routedContainer) collisionNote(h, owner string, nativeRule bool, left [
 }
 
 // targetNetworks returns the network IDs Traefik must join to reach a backend,
-// honoring the traefik.docker.network label for multi-network containers.
+// honoring the traefik.docker.network label for multi-network containers. The
+// default bridge is joined only for a container with no other network.
 func targetNetworks(c container.Summary) []string {
 	if c.NetworkSettings == nil {
 		return nil
@@ -1788,19 +1880,37 @@ func targetNetworks(c container.Summary) []string {
 		}
 		ids = append(ids, ep.NetworkID)
 	}
+	if ep, ok := c.NetworkSettings.Networks[bridgeNetwork]; ok && len(ids) == 0 {
+		return []string{ep.NetworkID}
+	}
 	return ids
+}
+
+// bridgeAddr is the container's address on Docker's default bridge when
+// targetNetworks reaches it there, "" otherwise: Docker resolves no container
+// name on that network. A restart can change the address, and raises the event
+// that rewrites the router.
+func bridgeAddr(c container.Summary) string {
+	if c.NetworkSettings == nil {
+		return ""
+	}
+	ep, ok := c.NetworkSettings.Networks[bridgeNetwork]
+	if !ok || !ep.IPAddress.IsValid() || !slices.Contains(targetNetworks(c), ep.NetworkID) {
+		return ""
+	}
+	return ep.IPAddress.String()
 }
 
 func isUnroutableNetwork(name string) bool {
 	switch name {
-	case "bridge", "host", "none":
+	case bridgeNetwork, "host", "none":
 		return true
 	}
 	return false
 }
 
 func isStackNetwork(name string) bool {
-	if isUnroutableNetwork(name) {
+	if name != bridgeNetwork && isUnroutableNetwork(name) {
 		return true
 	}
 	return strings.HasPrefix(name, "proximo_") || name == "proximo"

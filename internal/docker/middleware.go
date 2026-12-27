@@ -18,6 +18,10 @@ const (
 	// proximoHeaderPrefix is the prefix for custom response-header labels:
 	// `proximo.header.<Name>=<value>`. Multiple such labels accumulate.
 	proximoHeaderPrefix = "proximo.header."
+
+	// maxPlaintextSecret is bcrypt's input limit in bytes: a longer plaintext
+	// password cannot be hashed.
+	maxPlaintextSecret = 72
 )
 
 // headerNameRe validates an HTTP header (field) name against the RFC 7230 token
@@ -79,9 +83,11 @@ func (m middlewareSet) active() []string {
 }
 
 // middlewareInfo carries per-middleware validation diagnostics for the watcher
-// to log. `proximo status` ignores them (it stays quiet), mirroring classifyInfo.
+// to log. `proximo status` ignores them (it stays quiet), mirroring classifyInfo
+// — except authUnusable, which it shows on the row.
 type middlewareInfo struct {
-	invalidAuth    []string // auth pairs missing the ":" separator (skipped)
+	invalidAuth    []string // why each unusable auth entry was skipped, by position: never its text, which may be a password
+	authUnusable   string   // proximo.auth present with no usable credential: the note saying why ("" otherwise). An HTTP route is then not served
 	invalidHeaders []string // proximo.header.* names that failed validation (skipped)
 	emptyCors      bool     // proximo.cors present but blank/all-empty (skipped)
 }
@@ -89,30 +95,51 @@ type middlewareInfo struct {
 // parseMiddlewares reads the curated proximo middleware labels into a
 // middlewareSet. Each middleware validates independently: a malformed auth pair,
 // an invalid header name, or a blank CORS value invalidates only that single
-// middleware (recorded in middlewareInfo for the caller to warn), leaving the
-// container's routing and its other middlewares intact.
+// entry (recorded in middlewareInfo for the caller to warn), leaving the
+// container's routing and its other middlewares intact. The exception is a
+// proximo.auth left with no credential at all: authUnusable is set, and the
+// caller must not serve the route.
 func parseMiddlewares(labels map[string]string) (middlewareSet, middlewareInfo) {
 	var m middlewareSet
 	var info middlewareInfo
 
-	m.auth, info.invalidAuth = parseAuth(labels[proximoAuthLabel])
+	rawAuth, authAsked := labels[proximoAuthLabel]
+	m.auth, info.invalidAuth = parseAuth(rawAuth)
+	if authAsked && len(m.auth) == 0 {
+		why := "the label is blank"
+		if len(info.invalidAuth) > 0 {
+			why = strings.Join(info.invalidAuth, "; ")
+		}
+		info.authUnusable = authUnusableNote(why)
+	}
 	m.cors, info.emptyCors = parseCors(labels)
 	m.headers, info.invalidHeaders = parseHeaders(labels)
 
 	return m, info
 }
 
+// authUnusableNote is the row and log text for a route withheld over proximo.auth.
+func authUnusableNote(why string) string {
+	return fmt.Sprintf("not served — %s has no usable credential (%s)", proximoAuthLabel, why)
+}
+
 // parseAuth splits a comma-separated `user:password` list into credentials.
-// A pair missing the ":" separator (or with an empty user) is invalid and
-// returned for the caller to warn; the rest are kept.
+// A pair missing the ":" separator, a user or a password, or whose plaintext
+// password bcrypt cannot hash, is invalid: its position and the reason are
+// returned for the caller to warn. The rest are kept.
 func parseAuth(raw string) (creds []authCred, invalid []string) {
-	for _, pair := range splitCommaTrim(raw) {
+	for i, pair := range splitCommaTrim(raw) {
 		user, secret, ok := strings.Cut(pair, ":")
 		if !ok || user == "" || secret == "" {
-			invalid = append(invalid, pair)
+			invalid = append(invalid, fmt.Sprintf("entry %d: want user:password", i+1))
 			continue
 		}
-		creds = append(creds, authCred{user: user, secret: secret, hashed: isPreHashed(secret)})
+		hashed := isPreHashed(secret)
+		if !hashed && len(secret) > maxPlaintextSecret {
+			invalid = append(invalid, fmt.Sprintf("entry %d: password over %d bytes", i+1, maxPlaintextSecret))
+			continue
+		}
+		creds = append(creds, authCred{user: user, secret: secret, hashed: hashed})
 	}
 	return creds, invalid
 }

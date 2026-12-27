@@ -274,6 +274,8 @@ func All(env Env) []Check {
 				if err != nil {
 					return Failed("docker ps --filter label=proximo.hosts", "could not list routes: %v", err)
 				}
+				// An observed container has no route, so there is nothing to serve.
+				routes = slices.DeleteFunc(routes, func(r docker.Route) bool { return r.Kind() == docker.RowObserved })
 				unserved := unservedRoutes(routes)
 				if len(unserved) == 0 {
 					return Passed("%d route(s)", len(routes))
