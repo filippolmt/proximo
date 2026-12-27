@@ -463,38 +463,39 @@ func TestPlanReadsNativeLabelsAsTraefikDoes(t *testing.T) {
 	for _, tc := range []struct {
 		labels []string
 		served []string // the hosts listed under the native rule
+		note   string   // of the flagged row, when Traefik rejects the rule
 	}{
-		{[]string{enableLabel, "true", rule, plain}, []string{"x.test"}},
-		{[]string{enableLabel, "1", rule, plain}, []string{"x.test"}},
-		{[]string{enableLabel, "t", rule, plain}, []string{"x.test"}},
-		{[]string{enableLabel, "TRUE", rule, plain}, []string{"x.test"}},
-		{[]string{"traefik.ENABLE", "true", rule, plain}, []string{"x.test"}},
-		{[]string{"traefik.ENABLE", "false", enableLabel, "true", rule, plain}, []string{"x.test"}},
-		{[]string{enableLabel, "true", "traefik.HTTP.Routers.r.Rule", plain}, []string{"x.test"}},
-		{[]string{enableLabel, "true", "Traefik.foo", "", rule, plain}, []string{"x.test"}},
-		{[]string{enableLabel, "true", rule, `Host("x.test")`}, []string{"x.test"}},
-		{[]string{enableLabel, "true", rule, `Host("\x78.test")`}, []string{"x.test"}},
-		{[]string{enableLabel, "true", rule, "HOST(`x.test`)"}, []string{"x.test"}},
-		{[]string{enableLabel, "true", rule, "host(`x.test`)"}, []string{"x.test"}},
-		{[]string{enableLabel, "true", rule, "Host ( `x.test` , )"}, []string{"x.test"}},
-		{[]string{enableLabel, "true", rule, "Host(`X.test`)"}, []string{"X.test"}},
-		{[]string{enableLabel, "true", rule, "Host(`x.test.`)"}, []string{"x.test."}},
-		{[]string{enableLabel, "true", rule, "Host(`x.test`, `y.test`)", syntax, "v2"}, []string{"x.test", "y.test"}},
-		{[]string{enableLabel, "true", rule, "Hostheader(`x.test`)", syntax, "v2"}, []string{"x.test"}},
+		{[]string{enableLabel, "true", rule, plain}, []string{"x.test"}, ""},
+		{[]string{enableLabel, "1", rule, plain}, []string{"x.test"}, ""},
+		{[]string{enableLabel, "t", rule, plain}, []string{"x.test"}, ""},
+		{[]string{enableLabel, "TRUE", rule, plain}, []string{"x.test"}, ""},
+		{[]string{"traefik.ENABLE", "true", rule, plain}, []string{"x.test"}, ""},
+		{[]string{"traefik.ENABLE", "false", enableLabel, "true", rule, plain}, []string{"x.test"}, ""},
+		{[]string{enableLabel, "true", "traefik.HTTP.Routers.r.Rule", plain}, []string{"x.test"}, ""},
+		{[]string{enableLabel, "true", "Traefik.foo", "", rule, plain}, []string{"x.test"}, ""},
+		{[]string{enableLabel, "true", rule, `Host("x.test")`}, []string{"x.test"}, ""},
+		{[]string{enableLabel, "true", rule, `Host("\x78.test")`}, []string{"x.test"}, ""},
+		{[]string{enableLabel, "true", rule, "HOST(`x.test`)"}, []string{"x.test"}, ""},
+		{[]string{enableLabel, "true", rule, "host(`x.test`)"}, []string{"x.test"}, ""},
+		{[]string{enableLabel, "true", rule, "Host ( `x.test` , )"}, []string{"x.test"}, ""},
+		{[]string{enableLabel, "true", rule, "Host(`X.test`)"}, []string{"X.test"}, ""},
+		{[]string{enableLabel, "true", rule, "Host(`x.test.`)"}, []string{"x.test."}, ""},
+		{[]string{enableLabel, "true", rule, "Host(`x.test`, `y.test`)", syntax, "v2"}, []string{"x.test", "y.test"}, ""},
+		{[]string{enableLabel, "true", rule, "Hostheader(`x.test`)", syntax, "v2"}, []string{"x.test"}, ""},
 
-		{[]string{enableLabel, "yes", rule, plain}, nil},
-		{[]string{enableLabel, "tRue", rule, plain}, nil},
-		{[]string{"traefik.ENABLE", "true", enableLabel, "false", rule, plain}, nil},
-		{[]string{enableLabel, "true", rule, "Host('x.test')"}, nil},
-		{[]string{enableLabel, "true", rule, "hOST(`x.test`)"}, nil},
-		{[]string{enableLabel, "true", rule, "HostHeader(`x.test`)"}, nil},
-		{[]string{enableLabel, "true", rule, "Host(`x.test`, `y.test`)"}, nil},
-		{[]string{enableLabel, "true", rule, "Host(`x.test`, `y.test`)", syntax, "V2"}, nil},
-		{[]string{"Traefik.Enable", "true", enableLabel, "true", rule, plain}, nil},
-		{[]string{enableLabel, "true", "Traefik.http.routers.r.rule", plain}, nil},
-		{[]string{enableLabel, "true", "Traefik.docker.network", "n", rule, plain}, nil},
+		{[]string{enableLabel, "yes", rule, plain}, nil, ""},
+		{[]string{enableLabel, "tRue", rule, plain}, nil, ""},
+		{[]string{"traefik.ENABLE", "true", enableLabel, "false", rule, plain}, nil, ""},
+		{[]string{enableLabel, "true", rule, "Host('x.test')"}, nil, "r.rule serves nothing — Traefik rejects the rule: 1:6: illegal rune literal"},
+		{[]string{enableLabel, "true", rule, "hOST(`x.test`)"}, nil, "unknown matcher hOST"},
+		{[]string{enableLabel, "true", rule, "HostHeader(`x.test`)"}, nil, "unknown matcher HostHeader"},
+		{[]string{enableLabel, "true", rule, "Host(`x.test`, `y.test`)"}, nil, "Host does not take 2 argument(s)"},
+		{[]string{enableLabel, "true", rule, "Host(`x.test`, `y.test`)", syntax, "V2"}, nil, "Host does not take 2 argument(s)"},
+		{[]string{"Traefik.Enable", "true", enableLabel, "true", rule, plain}, nil, ""},
+		{[]string{enableLabel, "true", "Traefik.http.routers.r.rule", plain}, nil, ""},
+		{[]string{enableLabel, "true", "Traefik.docker.network", "n", rule, plain}, nil, ""},
 		// Served on Traefik's default host, which no row has ever listed.
-		{[]string{enableLabel, "1"}, nil},
+		{[]string{enableLabel, "1"}, nil, ""},
 	} {
 		t.Run(strings.Join(tc.labels, " "), func(t *testing.T) {
 			p := planOf(t, PeerNames{}, append(stackServices(), app("n", tc.labels...), app("web", proximoHostsLabel, "x.test"))...)
@@ -504,6 +505,12 @@ func TestPlanReadsNativeLabelsAsTraefikDoes(t *testing.T) {
 			}
 			for _, h := range tc.served {
 				want = append(want, "served n "+h)
+			}
+			if tc.note != "" {
+				want = append(want, "flagged n")
+				if i := slices.IndexFunc(p.rows, func(r Route) bool { return strings.Contains(r.Note, tc.note) }); i < 0 {
+					t.Errorf("no row says %q: %+v", tc.note, p.rows)
+				}
 			}
 			_, rows, _ := planText(p)
 			slices.Sort(rows)
@@ -566,5 +573,88 @@ func TestObservedReadsNativeLabelsAsTraefikDoes(t *testing.T) {
 		if got := isObserved(map[string]string{enableLabel: v}); got != want {
 			t.Errorf("enable=%q: observed = %v, want %v", v, got, want)
 		}
+	}
+}
+
+// TestPlanRejectedNativeRule: a rule Traefik rejects serves no host, so it takes
+// none from a proximo route, and a row and a warning say why.
+func TestPlanRejectedNativeRule(t *testing.T) {
+	const (
+		router = "traefik.http.routers."
+		tcp    = "traefik.tcp.routers.t.rule"
+		bad    = "Host(`x.test`) && Foo(`y`)"
+		note   = "x.test is not served by traefik.http.routers.bad.rule — Traefik rejects the rule: unknown matcher Foo"
+		dash   = "served proximo-traefik-1 traefik.test"
+		web    = "web x.test web"
+	)
+	auth := []string{proximoAuthLabel, "alice:$2y$hash"}
+	for name, tc := range map[string]struct {
+		cs                     []container.Summary
+		routes, rows, warnings []string
+	}{
+		"another container gets the host": {
+			cs:       []container.Summary{app("n", enableLabel, "true", router+"bad.rule", bad), app("web", proximoHostsLabel, "x.test")},
+			routes:   []string{web},
+			rows:     []string{"flagged n x.test", "served web x.test"},
+			warnings: []string{"container n: " + note},
+		},
+		"the container's own proximo route gets the host": {
+			cs:       []container.Summary{app("web", enableLabel, "true", router+"bad.rule", bad, proximoHostsLabel, "x.test")},
+			routes:   []string{web},
+			rows:     []string{"flagged web x.test", "served web x.test"},
+			warnings: []string{note},
+		},
+		"the good router is kept": {
+			cs:       []container.Summary{app("n", enableLabel, "true", router+"bad.rule", bad, router+"good.rule", "Host(`good.test`)")},
+			routes:   []string{"n good.test"},
+			rows:     []string{"flagged n x.test", "served n good.test"},
+			warnings: []string{note},
+		},
+		"the reserved host is not claimed": {
+			cs: []container.Summary{app("n", enableLabel, "true", router+"bad.rule", "Host(`traefik.test`) &&",
+				tcp, "HostSNI(`traefik.test`) || HostSNI('x')")},
+			rows: []string{"flagged n traefik.test", "flagged n traefik.test"},
+			warnings: []string{"traefik.test is not served by traefik.http.routers.bad.rule — Traefik rejects the rule: 1:",
+				"traefik.test is not served by traefik.tcp.routers.t.rule — Traefik rejects the rule: HostSNI takes strings"},
+		},
+		"a reason of one line": {
+			cs:       []container.Summary{app("n", enableLabel, "true", router+"bad.rule", "PathRegexp(`(\n`)")},
+			rows:     []string{"flagged n"},
+			warnings: []string{"traefik.http.routers.bad.rule serves nothing — Traefik rejects the rule: PathRegexp: error parsing regexp: missing closing ): `( `"},
+		},
+		// Blocked all the same, in case Traefik does serve it.
+		"with proximo.auth the rule stays blocked": {
+			cs: []container.Summary{
+				app("n", append(auth, enableLabel, "true", router+"bad.rule", bad)...), app("web", proximoHostsLabel, "x.test")},
+			routes:   []string{"deny-n-id ", web},
+			rows:     []string{"flagged n x.test", "served web x.test"},
+			warnings: []string{note},
+		},
+		"with proximo.auth and a good rule": {
+			cs:       []container.Summary{app("n", append(auth, enableLabel, "true", router+"bad.rule", bad, router+"good.rule", "Host(`good.test`)")...)},
+			routes:   []string{"deny-n-id good.test"},
+			rows:     []string{"flagged n good.test", "flagged n x.test"},
+			warnings: []string{note, "the traefik.* rule for good.test is blocked"},
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			p := planOf(t, PeerNames{}, append(stackServices(), tc.cs...)...)
+			routes, rows, warnings := planText(p)
+			if want := slices.Sorted(slices.Values(append(tc.routes, "dashboard traefik.test"))); !slices.Equal(routes, want) {
+				t.Errorf("routes = %q, want %q", routes, want)
+			}
+			slices.Sort(rows)
+			if want := slices.Sorted(slices.Values(append(tc.rows, dash))); !slices.Equal(rows, want) {
+				t.Errorf("rows = %q, want %q", rows, want)
+			}
+			if !slices.EqualFunc(warnings, tc.warnings, strings.Contains) {
+				t.Errorf("warnings = %q, want %q", warnings, tc.warnings)
+			}
+			for _, rc := range p.routes {
+				if rc.safe == "deny-n-id" && !slices.ContainsFunc(rc.denied, func(r denyRule) bool { return r.rule == bad }) {
+					t.Errorf("the rejected rule is not blocked: %+v", rc.denied)
+				}
+			}
+		})
 	}
 }

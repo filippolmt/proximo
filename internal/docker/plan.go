@@ -122,6 +122,11 @@ func (p *routePlan) settle() {
 		}
 		rows = append(rows, c.withheldRows(p.tld)...)
 	}
+	for _, c := range p.candidates {
+		for _, r := range c.info.rejectedRules {
+			rows = append(rows, Route{Container: c.rc.name, Host: r.host, Note: r.note})
+		}
+	}
 	claims = append(claims, deniedNatives(p.containers)...)
 
 	res := resolveRoutes(append(claims, dashboard))
@@ -248,6 +253,9 @@ func (p *routePlan) warnClassify(c candidate) {
 	}
 	for _, h := range info.middleware.invalidHeaders {
 		warn("ignoring %s%s with invalid header name; other routing unaffected", proximoHeaderPrefix, h)
+	}
+	for _, r := range info.rejectedRules {
+		p.warn(true, "container %s: %s", rc.name, r.note)
 	}
 	if c.withheld != "" && !info.portFailed {
 		warn("not routed: %s", c.withheld)

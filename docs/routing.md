@@ -631,6 +631,21 @@ stack's Traefik does.
 | `Host`, `host`, `HOST` | `hOST` |
 | ``Host(`a.test`, `b.test`)`` with `ruleSyntax=v2`, `HostHeader` included | the same without `ruleSyntax=v2` |
 
+One invalid part makes Traefik reject the whole rule: an unknown matcher, a wrong
+number of arguments, a value it cannot read such as a broken regular expression,
+or a syntax error. So ``Host(`web.test`) && Foo(`x`)`` serves nothing. proximo
+checks each rule as Traefik does and takes no host from a rejected one, which
+leaves `web.test` to a `proximo.hosts` route. The container's other rules are
+unaffected. `proximo status` flags the rejected rule, one row per host it names,
+and the watcher logs the same line:
+
+```
+⚠ web.test is not served by traefik.http.routers.web.rule — Traefik rejects the rule: unknown matcher Foo
+```
+
+Only the rule is checked, not the rest of the router: its service, entry points,
+priority and TLS settings.
+
 Host names compare in any case, with or without a trailing dot. Not read although
 Traefik serves them:
 
@@ -648,7 +663,7 @@ Traefik serves a native rule by itself, and proximo cannot put `proximo.auth` in
 front of it. So on a container that carries the label, whatever its value, every
 native HTTP rule answers `403` on both entrypoints. That includes the default
 rule Traefik gives a container with `traefik.enable=true` and no router rule, and
-a rule in a spelling Traefik does not serve.
+a rule proximo expects Traefik to reject.
 Native TCP and UDP routers are untouched, and a `proximo.hosts` route on another
 host of the same container is served as usual. `proximo status` flags the rule:
 
@@ -664,6 +679,9 @@ host of the same container is served as usual. `proximo status` flags the rule:
   another container's rule for the same requests is refused too. The dashboard's
   [reserved host](#proximohosts--opt-in-and-pick-the-hosts) is the exception: the
   dashboard outranks every block that could cover it, and answers there itself.
+
+A rule Traefik [rejects](#which-native-rules-proximo-reads) is flagged as rejected
+instead, and stays blocked.
 
 To authenticate a native rule, drop `proximo.auth` and attach a Traefik
 `basicAuth` middleware to the router with `traefik.*` labels.

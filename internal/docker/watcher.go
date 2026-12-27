@@ -590,6 +590,7 @@ type classifyInfo struct {
 	invalidTCPTLS   string         // proximo.tcp.tls value that was neither terminate nor passthrough
 	tcpDowngraded   bool           // TCP labels were set but all invalid, so the container is not TCP-routed
 	tcpIgnoredHTTP  []string       // HTTP-only labels (middlewares, proximo.path) set on a TCP route and dropped
+	rejectedRules   []rejectedRule // native rules Traefik rejects, one entry per host
 }
 
 // portResult explains why backend-port resolution failed; its zero value means
@@ -624,6 +625,7 @@ func classify(ctx context.Context, inspect inspector, c container.Summary, tld s
 	native := isNativeRoute(c.Labels)
 	if native {
 		rc.nativeSNI = reservedSNI(c.Labels, tld)
+		info.rejectedRules = rejectedRules(c.Labels)
 	}
 	if len(hosts) == 0 {
 		return rc, false, info

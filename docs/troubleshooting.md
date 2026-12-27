@@ -247,10 +247,15 @@ A container with proximo labels is not reachable. Check in order:
    `⚠ the traefik.* rule for … is blocked` in `proximo status`: the container
    carries `proximo.auth`, which
    [cannot guard a `traefik.*` rule](routing.md#proximoauth-blocks-the-containers-native-rules).
-6. **Host taken by another container** — `proximo status` lists it with the
+6. **Native rule rejected** — `⚠ web.test is not served by
+   traefik.http.routers.….rule — Traefik rejects the rule: …` in `proximo status`:
+   part of the rule is invalid, so
+   [Traefik serves none of it](routing.md#which-native-rules-proximo-reads). Fix
+   what the reason names; `1:18` in it is a line and column of the rule.
+7. **Host taken by another container** — `proximo status` lists it with the
    reason and the winner: see
    [A host collision is reported](#a-host-collision-is-reported).
-7. **Watcher warnings** — anything else (network attach failures, other invalid
+8. **Watcher warnings** — anything else (network attach failures, other invalid
    middleware values) is explained in the watcher log: see
    [Where to read watcher warnings](#where-to-read-watcher-warnings).
 

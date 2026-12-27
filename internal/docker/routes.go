@@ -71,7 +71,7 @@ const (
 	RowServed    RowKind = iota // the route answers on Host
 	RowObserved                 // a container proximo observes and does not route
 	RowCollision                // Host went to another claimant
-	RowFlagged                  // opted in and not served: starting, unhealthy, an unresolved port, a proximo.auth with no usable credential or on a traefik.* rule, the stack down
+	RowFlagged                  // opted in and not served: starting, unhealthy, an unresolved port, a proximo.auth with no usable credential or on a traefik.* rule, a traefik.* rule Traefik rejects, the stack down
 )
 
 // Kind classifies the row: a Note on a row that is neither observed nor a

@@ -312,9 +312,9 @@ func parseTCPTLSMode(labels map[string]string) (mode string, invalid string) {
 	}
 }
 
-// hostsFromLabels returns the hosts a container's native HTTP rules name.
+// hostsFromLabels returns the hosts a container's native HTTP rules serve.
 func hostsFromLabels(labels map[string]string) []string {
-	return readNative(labels).routerHosts("http.routers", hostsOfRule)
+	return readNative(labels).routerHosts("http.routers")
 }
 
 // reservedSNI returns the dashboard's host when a native TCP rule names it. The
@@ -322,7 +322,7 @@ func hostsFromLabels(labels map[string]string) []string {
 // HTTP router whatever a TCP router's rule or priority says. So it is reported
 // for the developer alone, and proximo reads no other host of a native TCP rule.
 func reservedSNI(labels map[string]string, tld string) []string {
-	return slices.DeleteFunc(readNative(labels).routerHosts("tcp.routers", sniOfRule), func(h string) bool { return !IsDashboardHost(h, tld) })
+	return slices.DeleteFunc(readNative(labels).routerHosts("tcp.routers"), func(h string) bool { return !IsDashboardHost(h, tld) })
 }
 
 // safeBase names a route for its files and router id. Inside a Compose project
