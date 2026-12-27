@@ -427,6 +427,30 @@ func TestTransientAndInspectNotesAreNotRouteFailures(t *testing.T) {
 	}
 }
 
+// An observed container has no route to serve. It neither fails the check, nor
+// counts as a route, nor joins the containers a real failure tells you to inspect.
+func TestObservedContainersAreNotRouteFailures(t *testing.T) {
+	env := healthyEnv()
+	routes := []docker.Route{
+		{Container: "web", Host: "web.test", URL: "https://web.test"},
+		{Container: "shop-worker-1", Observed: true,
+			Note: "no route — observed for Incidents (proximo.transcript), service shop/worker"},
+		{Container: "shop-web-run-1a2b", Observed: true,
+			Note: "no route — observed for Incidents (one-off container), service shop/web"},
+	}
+	env.Routes = func(context.Context) ([]docker.Route, error) { return slices.Clone(routes), nil }
+	res := checkByID(t, All(env), IDRoutes).Run(context.Background())
+	if res.Status != Pass || res.Detail != "1 route(s)" {
+		t.Errorf("routes = %s (%s), want pass with 1 route(s)", res.Status, res.Detail)
+	}
+
+	routes = append(routes, docker.Route{Container: "api", Host: "api.test", Note: docker.NoteUnhealthy})
+	res = checkByID(t, All(env), IDRoutes).Run(context.Background())
+	if want := "docker inspect --format '{{json .Config.Labels}}' api"; res.Status != Fail || res.Remedy != want {
+		t.Errorf("routes = %s remedy %q, want fail with %q", res.Status, res.Remedy, want)
+	}
+}
+
 func TestUnhealthyRouteIsARouteFailure(t *testing.T) {
 	env := healthyEnv()
 	env.Routes = func(context.Context) ([]docker.Route, error) {
