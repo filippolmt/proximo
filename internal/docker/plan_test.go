@@ -214,6 +214,7 @@ func TestPlanReservedHost(t *testing.T) {
 		rule        = "traefik.http.routers.r.rule"
 		native      = reserved + ", and a traefik.* rule on this container also matches it: proximo cannot withhold that rule — give it another host"
 		tcpRule     = reserved + ", which answers there: the traefik.tcp.* rule on this container never does — give it another host"
+		withheld    = reserved + ", so this container does not get it even once it can be routed — give it a different proximo.hosts"
 		denied      = reserved + "; the traefik.* rule on this container is blocked, because proximo.auth does not apply to it — give it another host"
 	)
 	for name, tc := range map[string]struct {
@@ -323,10 +324,32 @@ func TestPlanReservedHost(t *testing.T) {
 			rows:     []string{"collision a traefik.test"},
 			warnings: []string{denied},
 		},
+		// Withheld for a reason of its own: both are said at once.
 		"a proximo route asking for auth": {
 			cs:       []container.Summary{app("a", hosts, "traefik.test", port, "80", proximoAuthLabel, "alice")},
-			rows:     []string{"flagged a traefik.test"},
-			warnings: []string{"ignoring invalid credential", "not routed"},
+			rows:     []string{"collision a traefik.test", "flagged a traefik.test"},
+			warnings: []string{"ignoring invalid credential", "not routed", withheld},
+		},
+		"an unresolved port": {
+			cs:       []container.Summary{app("a", hosts, "traefik.test, web.test", port, "nope", proximoPathLabel, "/api")},
+			rows:     []string{"collision a traefik.test", "flagged a traefik.test", "flagged a web.test"},
+			warnings: []string{"invalid proximo.port", withheld + ` (path "/api")`},
+		},
+		"an invalid path": {
+			cs:       []container.Summary{app("a", hosts, "traefik.test, web.test", port, "80", proximoPathLabel, "nope")},
+			rows:     []string{"collision a traefik.test", "flagged a traefik.test"},
+			warnings: []string{"invalid proximo.path", withheld},
+		},
+		"two withheld replicas": {
+			cs: []container.Summary{
+				app("shop/a-1", hosts, "traefik.test", port, "nope"),
+				app("shop/a-2", hosts, "traefik.test", port, "nope"),
+			},
+			rows:     []string{"collision shop-a-1 traefik.test", "collision shop-a-2 traefik.test", "flagged shop-a-1 traefik.test", "flagged shop-a-2 traefik.test"},
+			warnings: []string{"invalid proximo.port", "invalid proximo.port", "shop-a-1: " + withheld, "shop-a-2: " + withheld},
+		},
+		"an invalid path while starting": {
+			cs: []container.Summary{withHealth(app("a", hosts, "traefik.test", port, "80", proximoPathLabel, "nope"), container.Starting)},
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -380,7 +403,8 @@ func TestPlanCollisionsWhileTheStackIsDown(t *testing.T) {
     {
       "container": "work-api-1",
       "collision": {
-        "host": "traefik.test"
+        "host": "traefik.test",
+        "served_by": ""
       }
     }
   ]

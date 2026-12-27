@@ -294,6 +294,10 @@ stack's dashboard. Give the container another `proximo.hosts`.
 - `traefik.test is reserved for the Traefik dashboard and this container has no
   host left` — the claim was refused and was the only one, so nothing routes to
   the container.
+- `traefik.test is reserved for the Traefik dashboard, so this container does not
+  get it even once it can be routed` — the container is not routed for another
+  reason, which its own row for the same host gives: an unresolved port, an
+  unusable `proximo.auth` or an invalid `proximo.path`. Both need fixing.
 - `traefik.test is reserved for the Traefik dashboard, and a traefik.* rule on
   this container also matches it: proximo cannot withhold that rule` — Traefik
   serves the rule by itself, so it can answer instead of the dashboard. Give the

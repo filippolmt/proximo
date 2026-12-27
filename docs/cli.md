@@ -404,7 +404,7 @@ so such a tool reads the names here rather than from labels.
 - `bare` and `qualified` are **only names the route answers on**; a name it
   claims and does not get is kept apart. A container that lost a
   [Collision](troubleshooting.md#a-host-collision-is-reported) carries the host
-  under `collision`, with the claimant that kept it as `served_by` (absent for
+  under `collision`, with the claimant that kept it as `served_by` (`""` for
   the dashboard's host while the stack is down), and keeps `qualified` when
   it still answers there — an entry with neither is a container that lost every
   host it declared. A flagged row (starting, unhealthy, an ambiguous port,
@@ -419,7 +419,8 @@ so such a tool reads the names here rather than from labels.
   them, kept apart from the `.test` hosts so a tool pins only the names it means
   to. They are present even before `address` is set — Traefik answers on them —
   though the `PEER` column then warns, because they resolve nowhere yet.
-- **The contract**: a field is omitted when it has no value; fields are only ever
+- **The contract**: a field is omitted when it has no value, except
+  `collision.served_by`, always present in a `collision`; fields are only ever
   added, never renamed or removed. Exit codes and stderr are the table's, and on
   exit 0 stdout is always one JSON document — `{"routes": []}` when nothing is
   exposed. Inspection notes are not part of it.

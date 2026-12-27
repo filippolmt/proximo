@@ -45,12 +45,13 @@ type planWarning struct {
 }
 
 // candidate is one routed container as classify read it. gated is why its
-// health withholds it, "" when it does not.
+// health withholds it, and withheld why it is not routed for any other reason
+// that flags its hosts: an unresolved port, or authentication it cannot be given.
 type candidate struct {
-	rc    routedContainer
-	ok    bool
-	info  classifyInfo
-	gated string
+	rc              routedContainer
+	ok              bool
+	info            classifyInfo
+	gated, withheld string
 }
 
 // planRoutes decides the routes of the running containers cs. peer is the zero
@@ -63,6 +64,11 @@ func planRoutes(ctx context.Context, inspect inspector, cs []container.Summary, 
 		}
 		cand := candidate{gated: healthGateNote(c)}
 		cand.rc, cand.ok, cand.info = classify(ctx, inspect, c, tld)
+		if cand.info.portFailed {
+			cand.withheld = cand.info.port.hint()
+		} else if !cand.ok {
+			cand.withheld = cand.info.middleware.authUnusable
+		}
 		p.candidates = append(p.candidates, cand)
 		if cand.gated != "" {
 			continue
@@ -88,7 +94,7 @@ func (p routePlan) withhold(why map[string]string) routePlan {
 	p.candidates = slices.Clone(p.candidates)
 	for i := range p.candidates {
 		if c := &p.candidates[i]; why[c.rc.id] != "" {
-			c.ok, c.info.middleware.authUnusable = false, why[c.rc.id]
+			c.ok, c.withheld = false, why[c.rc.id]
 		}
 	}
 	p.settle()
@@ -107,14 +113,14 @@ func (p *routePlan) settle() {
 	var claims []routedContainer
 	for _, c := range p.candidates {
 		if c.gated == "" {
-			p.warnClassify(c.rc, c.info)
+			p.warnClassify(c)
 			if c.ok {
 				claims = append(claims, c.rc)
 				continue
 			}
-			claims = append(claims, c.rc.nativeClaims())
+			claims = append(claims, c.rc.withheldClaims(p.tld))
 		}
-		rows = append(rows, c.withheldRows()...)
+		rows = append(rows, c.withheldRows(p.tld)...)
 	}
 	claims = append(claims, deniedNatives(p.containers)...)
 
@@ -139,25 +145,24 @@ func (p *routePlan) settle() {
 }
 
 // withheldRows is one row per host the container declared and does not get,
-// saying why. A container that asked for no proximo route, or whose
-// proximo.path is invalid, has none.
-func (c candidate) withheldRows() []Route {
-	unusable := c.info.middleware.authUnusable
-	if !c.ok && !c.info.portFailed && unusable == "" {
-		return nil
+// saying why. A container that asked for no proximo route has none, and one
+// whose proximo.path is invalid only on the dashboard's host, beside its
+// Collision there.
+func (c candidate) withheldRows(tld string) []Route {
+	hosts, note := c.rc.bareHosts(), c.withheld
+	if !c.ok && note == "" {
+		if c.info.invalidPath == "" || c.gated != "" {
+			return nil
+		}
+		hosts, _ = partition(hosts, func(h string) bool { return IsDashboardHost(h, tld) })
+		note = fmt.Sprintf("invalid %s=%q (must start with %q)", proximoPathLabel, c.info.invalidPath, "/")
 	}
 	var rows []Route
-	for _, host := range c.rc.bareHosts() {
-		r := Route{Container: c.rc.name, Host: host}
-		switch {
-		case c.gated != "":
+	for _, host := range hosts {
+		r := Route{Container: c.rc.name, Host: host, Note: note}
+		if c.gated != "" {
 			r.Note, r.Path = c.gated, c.rc.path
-		case unusable != "":
-			r.Note = unusable
-		default:
-			r.Note = c.info.port.hint()
-		}
-		if c.gated == "" && slices.ContainsFunc(c.rc.natives, func(n string) bool { return hostKey(n) == hostKey(host) }) {
+		} else if slices.ContainsFunc(c.rc.natives, func(n string) bool { return hostKey(n) == hostKey(host) }) {
 			r.Note += "; Traefik still serves it through this container's own traefik.* rule"
 		}
 		rows = append(rows, r)
@@ -206,7 +211,8 @@ func (p *routePlan) warnResolution(res routeResolution) {
 }
 
 // warnClassify warns about what classify found wrong with a container's labels.
-func (p *routePlan) warnClassify(rc routedContainer, info classifyInfo) {
+func (p *routePlan) warnClassify(c candidate) {
+	rc, info := c.rc, c.info
 	warn := func(format string, args ...any) {
 		p.warn(false, "container %s: "+format, append([]any{rc.name}, args...)...)
 	}
@@ -243,15 +249,15 @@ func (p *routePlan) warnClassify(rc routedContainer, info classifyInfo) {
 	for _, h := range info.middleware.invalidHeaders {
 		warn("ignoring %s%s with invalid header name; other routing unaffected", proximoHeaderPrefix, h)
 	}
-	if info.middleware.authUnusable != "" && !rc.isTCP() {
-		warn("not routed: %s", info.middleware.authUnusable)
+	if c.withheld != "" && !info.portFailed {
+		warn("not routed: %s", c.withheld)
 	}
 }
 
 // sortRows puts the rows in the order status lists them: by host, then path,
 // then container.
 func sortRows(rows []Route) {
-	sort.Slice(rows, func(i, j int) bool {
+	sort.SliceStable(rows, func(i, j int) bool {
 		// A row with no host is a container that is observed and not routed. It
 		// sorts last: the table is a listing of names proximo answers for, and
 		// these are the ones it does not.

@@ -37,10 +37,11 @@ type InventoryPeer struct {
 	Qualified string `json:"qualified,omitempty"`
 }
 
-// InventoryCollision is the host a row lost and the claimant that kept it.
+// InventoryCollision is the host a row lost and the claimant that kept it: ""
+// when no container serves the host, as the dashboard's with the stack down.
 type InventoryCollision struct {
 	Host     string `json:"host"`
-	ServedBy string `json:"served_by,omitempty"`
+	ServedBy string `json:"served_by"`
 }
 
 // NewInventory mirrors the status rows one for one, keeping the names a route

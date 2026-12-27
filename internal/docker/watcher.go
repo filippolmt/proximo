@@ -169,6 +169,7 @@ type routedContainer struct {
 	share       bool              // true when proximo.share asks for the route to be served on its peer names too (HTTP routes only)
 	shareTCP    bool              // proximo.share asked for on a TCP route, where it is ignored
 	inspectNote string            // why proximo.inspect was asked for and could not be honoured, for status to show
+	withheld    bool              // a proximo route the plan does not serve, reduced to its claims (see withheldClaims)
 	denied      []denyRule        // native rules the watcher blocks, on an entry of deniedNatives only
 	peer        []string          // the peer names served, derived after resolution; never merged into hosts, which feed the local CA's SANs and the Collision detector
 }
@@ -230,11 +231,16 @@ func (rc routedContainer) servedQualified(h string) string {
 	return ""
 }
 
-// nativeClaims is what is left of a route proximo does not serve: the hosts its
-// own traefik.* rule claims, which Traefik's Docker provider serves regardless.
-// With no host of its own it takes part in resolveRoutes and is never kept.
-func (rc routedContainer) nativeClaims() routedContainer {
-	return routedContainer{name: rc.name, id: rc.id, proximo: true, natives: rc.natives, nativeSNI: rc.nativeSNI}
+// withheldClaims is what is left of a route proximo does not serve: the hosts its
+// own traefik.* rule claims, which Traefik's Docker provider serves regardless,
+// and its claim on the dashboard's host, which it would not get once served
+// either. It takes part in resolveRoutes and is never kept.
+func (rc routedContainer) withheldClaims(tld string) routedContainer {
+	out := routedContainer{name: rc.name, id: rc.id, path: rc.path, proximo: true, withheld: true, natives: rc.natives, nativeSNI: rc.nativeSNI}
+	if rc.proximo {
+		out.hosts, _ = partition(rc.hosts, func(h string) bool { return IsDashboardHost(h, tld) })
+	}
+	return out
 }
 
 // Invariant (enforced at the sole constructor, classify): a routedContainer is
@@ -1583,8 +1589,7 @@ func resolveRoutes(routed []routedContainer) routeResolution {
 	var groups []*routedContainer
 	byKey := map[string]*routedContainer{}
 	for _, rc := range sorted {
-		// A route withheld down to its native claims has no host to balance.
-		if !rc.proximo || rc.path != "" || len(rc.hosts) == 0 {
+		if !rc.proximo || rc.path != "" || rc.withheld {
 			g := rc
 			if rc.proximo {
 				g.servers = []string{rc.backend()}
@@ -1815,7 +1820,11 @@ func (rc routedContainer) reservedNote(h string, nativeRule bool, left []string)
 	case len(rc.nativeSNI) > 0:
 		return note + ", which answers there: the traefik.tcp.* rule on this container never does — give it another host"
 	}
-	return note + rc.leftNote(h, left, "give it a different "+proximoHostsLabel)
+	advice := "give it a different " + proximoHostsLabel
+	if rc.withheld {
+		return note + ", so this container does not get it even once it can be routed — " + advice
+	}
+	return note + rc.leftNote(h, left, advice)
 }
 
 // targetNetworks returns the network IDs Traefik must join to reach a backend,
