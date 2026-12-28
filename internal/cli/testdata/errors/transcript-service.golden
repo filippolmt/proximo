@@ -1,0 +1,6 @@
+$ proximo errors transcript --since 2026-08-31T13:50:00Z --service worker
+# shop/worker  2026-08-31T13:50:00Z → <now>  (no Incident anchors this window; --since does)
+# transcript of shop-worker-1:
+# A transcript is the application's own output, quoted with no redaction: it may carry credentials or personal data. Check before pasting it anywhere.
+
+out of memory

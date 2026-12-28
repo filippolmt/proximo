@@ -333,32 +333,116 @@ func TestErrorsOutput(t *testing.T) {
 
 			var got bytes.Buffer
 			for _, extra := range [][]string{nil, {"--json"}} {
-				args := append(append([]string{"--since", errorsSince}, tc.args...), extra...)
-				fmt.Fprintf(&got, "$ proximo errors %s\n", strings.Join(args, " "))
-				cmd := newErrorsCmd()
-				cmd.SilenceErrors, cmd.SilenceUsage = true, true
-				cmd.SetArgs(args)
-				cmd.SetOut(&got)
-				cmd.SetErr(io.Discard)
-				if err := cmd.ExecuteContext(t.Context()); err != nil {
-					fmt.Fprintf(&got, "error: %v\n", err)
-				}
+				runErrors(t, &got, append(append([]string{"--since", errorsSince}, tc.args...), extra...)...)
 			}
-			out := ages.ReplaceAllString(got.String(), "$1 <age>")
-			path := filepath.Join("testdata", "errors", tc.name+".golden")
-			if *update {
-				if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
-					t.Fatal(err)
-				}
-				return
-			}
-			want, err := os.ReadFile(path)
-			if err != nil {
-				t.Fatal(err)
-			}
-			if out != string(want) {
-				t.Errorf("%s: got\n%s\nwant\n%s", path, out, want)
-			}
+			compareGolden(t, tc.name, ages.ReplaceAllString(got.String(), "$1 <age>"))
 		})
+	}
+}
+
+// until is the right edge of a plain window, which is the instant of the run.
+var until = regexp.MustCompile(`→ [0-9:]{8}  \(no Incident`)
+
+// The whole output of `proximo errors transcript`, byte for byte.
+func TestErrorsTranscriptOutput(t *testing.T) {
+	const checkout = "a04caa21a8a65ff7"
+	watcherDown := func(m *fakeMachine) { m.watcherDown = true }
+	logDown := func(m *fakeMachine) { m.logsErr["proximo-traefik-1"] = true }
+	for _, tc := range []struct {
+		name string
+		args []string
+		on   func(*fakeMachine)
+	}{
+		{name: "exchange", args: []string{checkout}},
+		{name: "exchange-watcher-down", args: []string{checkout}, on: watcherDown},
+		{name: "exchange-access-log-unreadable", args: []string{checkout}, on: logDown},
+		{name: "exchange-from-the-hop", args: []string{"hop1"}},
+		{name: "incident", args: []string{"i-new"}},
+		{name: "incident-limit", args: []string{"i-web", "--limit", "12"}},
+		// The access log is not needed to resolve an Incident.
+		{name: "incident-access-log-unreadable", args: []string{"i-new"}, on: logDown},
+		// Not windowed by --since: it is worth resolving while the store holds it.
+		{name: "incident-older-than-since", args: []string{"i-old"}},
+		{name: "service", args: []string{"--service", "worker"}},
+		{name: "service-watcher-down", args: []string{"--service", "worker"}, on: watcherDown},
+		{name: "service-ambiguous", args: []string{"--service", "web"}},
+		{name: "service-beside-an-id", args: []string{"i-new", "--service", "shop/web"}},
+		{name: "unknown", args: []string{"nope"}},
+		// An unset shell variable is an id nothing has, not the lack of one.
+		{name: "empty-id", args: []string{"", "--service", "worker"}},
+		{name: "unknown-watcher-down", args: []string{"nope"}, on: watcherDown},
+		{name: "nothing-asked"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			m := busyMachine()
+			if tc.on != nil {
+				tc.on(m)
+			}
+			m.start(t)
+
+			var got bytes.Buffer
+			runErrors(t, &got, append([]string{"transcript", "--since", errorsSince}, tc.args...)...)
+			compareGolden(t, "transcript-"+tc.name, until.ReplaceAllString(got.String(), "→ <now>  (no Incident"))
+		})
+	}
+}
+
+// A transcript may carry credentials.
+func TestErrorsTranscriptOutIsReadableOnlyByItsOwner(t *testing.T) {
+	busyMachine().start(t)
+	path := filepath.Join(t.TempDir(), "worker.txt")
+
+	var got bytes.Buffer
+	args := []string{"transcript", "--since", errorsSince, "i-new"}
+	runErrors(t, &got, append(args, "--out", path)...)
+	if _, printed, _ := strings.Cut(got.String(), "\n"); printed != "" {
+		t.Errorf("printed %q, want nothing beside the file", printed)
+	}
+	info, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Mode().Perm() != 0o600 {
+		t.Errorf("mode = %v, want 0600", info.Mode().Perm())
+	}
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(body), "out of memory") {
+		t.Errorf("wrote %q, want the Transcript", body)
+	}
+}
+
+// runErrors runs `proximo errors` as a shell would, and appends to got the
+// command line, its output and its error.
+func runErrors(t *testing.T, got *bytes.Buffer, args ...string) {
+	t.Helper()
+	fmt.Fprintf(got, "$ proximo errors %s\n", strings.Join(args, " "))
+	cmd := newErrorsCmd()
+	cmd.SilenceErrors, cmd.SilenceUsage = true, true
+	cmd.SetArgs(args)
+	cmd.SetOut(got)
+	cmd.SetErr(io.Discard)
+	if err := cmd.ExecuteContext(t.Context()); err != nil {
+		fmt.Fprintf(got, "error: %v\n", err)
+	}
+}
+
+func compareGolden(t *testing.T, name, out string) {
+	t.Helper()
+	path := filepath.Join("testdata", "errors", name+".golden")
+	if *update {
+		if err := os.WriteFile(path, []byte(out), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	want, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out != string(want) {
+		t.Errorf("%s: got\n%s\nwant\n%s", path, out, want)
 	}
 }

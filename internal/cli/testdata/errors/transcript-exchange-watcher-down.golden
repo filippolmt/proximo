@@ -1,0 +1,8 @@
+$ proximo errors transcript --since 2026-08-31T13:50:00Z a04caa21a8a65ff7
+# 14:05:00  POST /checkout  →  500  2.0s  (web.test)
+# transcript of shop-web-1:
+# 1 other request(s) overlapped this one on shop-web-1 — these lines are the window, not this request
+# A transcript is the application's own output, quoted with no redaction: it may carry credentials or personal data. Check before pasting it anywhere.
+
+GET /health
+panic: nil cart
