@@ -223,12 +223,15 @@ refusals and warnings, and judges everything before it changes anything.
   exactly one.
 - **Its SHA-256 is printed**, in the form `openssl x509 -fingerprint -sha256` uses,
   to compare with the one the team publishes. proximo asks for no confirmation.
-- **A local path only.** A URL is refused: proximo does not fetch trust anchors.
+- **A local path only.** A URL is refused with a Remedy: proximo does not fetch
+  trust anchors.
 - **No local CA is created.** One that already exists is re-added, as without the
   argument; a damaged one is refused.
-- **On Linux, warned when no browser store exists**: the system store is done, the
-  command exits 0, and the Remedy is to start and quit the browser once, then run
-  `proximo trust <file>` again.
+- **On Linux, warned when no browser store existed**: the system store is done and
+  the command exits 0, even when `certutil` cannot be installed. With `certutil`,
+  proximo also creates Chrome's store and adds the root there, but a browser that
+  makes its own store at its first start, such as Firefox, does not have it yet.
+  Start and quit the browser once, then run the Remedy, `proximo trust <file>`.
 
 ## proximo status
 

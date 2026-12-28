@@ -18,10 +18,11 @@ import (
 // Seams for the trust-store writes so the wiring is unit-testable without
 // touching the host (mirrors uninstall.go's teardownStack/purgeObservability).
 var (
-	installSystemTrust   = tls.InstallSystemTrust
-	installNSSTrust      = tls.InstallNSSTrust
-	installTeamRootTrust = tls.InstallTeamRootTrust
-	removeTeamRootTrust  = tls.RemoveTeamRootTrust
+	installSystemTrust         = tls.InstallSystemTrust
+	installNSSTrust            = tls.InstallNSSTrust
+	installTeamRootSystemTrust = tls.InstallTeamRootSystemTrust
+	installTeamRootNSSTrust    = tls.InstallTeamRootNSSTrust
+	removeTeamRootTrust        = tls.RemoveTeamRootTrust
 )
 
 func newTrustCmd() *cobra.Command {
@@ -89,7 +90,7 @@ func checkCA() error {
 func runTrustFile(cmd *cobra.Command, file string) error {
 	out := cmd.OutOrStdout()
 	if strings.Contains(file, "://") {
-		return fmt.Errorf("%s is a URL, and proximo does not fetch trust anchors: download the certificate and pass its path", file)
+		return fmt.Errorf("%s is a URL, and proximo does not fetch trust anchors: download the certificate and pass its path\n    Remedy: proximo trust <file>", file)
 	}
 	data, err := os.ReadFile(file)
 	if err != nil {
@@ -122,6 +123,8 @@ func runTrustFile(cmd *cobra.Command, file string) error {
 	if caErr != nil && !errors.Is(caErr, fs.ErrNotExist) {
 		return caErr
 	}
+	// Asked before the installs below, which create Chrome's store.
+	noBrowserStore := tls.NSSDatabaseMissing()
 
 	fmt.Fprintf(out, "Team root SHA-256: %s\n", fingerprint)
 	warnIntermediate(cmd, cfg.Machine, suffix)
@@ -139,20 +142,37 @@ func runTrustFile(cmd *cobra.Command, file string) error {
 	fmt.Fprintf(out, "Saved peer-suffix: %s\nSaved team-root: %s\n", suffix, path)
 
 	platform.SudoPrime("trust the team root")
+	// With no browser store to fill, the system store is all there is to do: a
+	// browser-store failure is then the reason in the warning.
+	var skipped nssError
+	failed := func(err error) bool {
+		return err != nil && !(noBrowserStore && errors.As(err, &skipped))
+	}
 	if caErr == nil {
-		if err := applyTrust(out, defaultRunner); err != nil {
+		if err := applyTrust(out, defaultRunner); failed(err) {
 			return err
 		}
 	}
-	if err := trustConfiguredTeamRoot(out, defaultRunner); err != nil {
+	if err := trustConfiguredTeamRoot(out, defaultRunner); failed(err) {
 		return err
 	}
-	if tls.NSSDatabaseMissing() {
-		fmt.Fprintf(out, "%sno browser certificate store exists yet, so the team root is only in the system store.\n    Remedy: start and quit the browser once, then run proximo trust %s\n", warnPrefix, shellQuote(file))
+	if noBrowserStore {
+		state := "proximo created Chrome's, and a browser that makes its own at its first start, such as Firefox, does not have the team root yet"
+		if tls.NSSDatabaseMissing() {
+			state = "the team root is only in the system store, which browsers do not read"
+		}
+		if skipped.error != nil {
+			state += fmt.Sprintf(" (%v)", skipped)
+		}
+		fmt.Fprintf(out, "%sno browser certificate store existed: %s; start and quit the browser once, then trust the team root again.\n    Remedy: proximo trust %s\n", warnPrefix, state, shellQuote(file))
 	}
 	fmt.Fprintln(out, "\nTeam root trusted. Fully restart your browser to pick it up.")
 	return nil
 }
+
+// nssError is a browser-store failure that came after the system store was
+// written.
+type nssError struct{ error }
 
 // applyTrust installs the CA into the system store then the NSS store, in that
 // order, under a single banner — matching the "system + NSS" grouping install
@@ -162,7 +182,10 @@ func applyTrust(out io.Writer, r platform.Runner) error {
 	if err := installSystemTrust(r); err != nil {
 		return err
 	}
-	return installNSSTrust(r)
+	if err := installNSSTrust(r); err != nil {
+		return nssError{err}
+	}
+	return nil
 }
 
 const (
@@ -183,16 +206,15 @@ func trustConfiguredTeamRoot(out io.Writer, r platform.Runner) error {
 		return nil
 	}
 	fmt.Fprintln(out, teamRootApplyMsg)
-	if err := trustTeamRoot(r, &cfg); err != nil {
-		return err
-	}
-	return cfg.Save()
+	return trustTeamRoot(r, &cfg)
 }
 
-// trustTeamRoot installs the configured team root and records its
-// fingerprint, judging the file again first: it may have changed, or the Peer
-// suffix may have, since config team-root accepted it, and the store it reaches
-// serves real browsing. A different root trusted earlier is removed first.
+// trustTeamRoot installs the configured team root and saves its fingerprint in
+// cfg as soon as the system store changes, so a later failure never leaves an
+// anchor uninstall does not know, or names one that is gone. It judges the file
+// again first: it may have changed, or the Peer suffix may have, since config
+// team-root accepted it, and the store it reaches serves real browsing. A
+// different root trusted earlier is removed first.
 func trustTeamRoot(r platform.Runner, cfg *config.Config) error {
 	if err := checkTeamRoot(cfg.TeamRoot, cfg.PeerSuffix); err != nil {
 		return err
@@ -206,10 +228,19 @@ func trustTeamRoot(r platform.Runner, cfg *config.Config) error {
 			return err
 		}
 		cfg.TeamRootTrusted = ""
+		if err := cfg.Save(); err != nil {
+			return err
+		}
 	}
-	if err := installTeamRootTrust(r, cfg.TeamRoot); err != nil {
+	if err := installTeamRootSystemTrust(r, cfg.TeamRoot); err != nil {
 		return err
 	}
 	cfg.TeamRootTrusted = fp
+	if err := cfg.Save(); err != nil {
+		return err
+	}
+	if err := installTeamRootNSSTrust(r, cfg.TeamRoot); err != nil {
+		return nssError{err}
+	}
 	return nil
 }

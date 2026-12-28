@@ -60,8 +60,14 @@ func SystemTrusted(ctx context.Context) (bool, error) {
 // keychainCAs is every certificate in the macOS system keychain whose common name
 // contains the local CA's, as PEM.
 func keychainCAs(ctx context.Context) ([]byte, error) {
-	out, err := platform.OutputContext(ctx, "security", "find-certificate",
-		"-c", caCommonName, "-a", "-p", macSystemKeychain)
+	return keychainCerts(ctx, "-c", caCommonName)
+}
+
+// keychainCerts is every certificate in the macOS system keychain that match
+// selects, or all of them, as PEM.
+func keychainCerts(ctx context.Context, match ...string) ([]byte, error) {
+	args := append([]string{"find-certificate"}, match...)
+	out, err := platform.OutputContext(ctx, "security", append(args, "-a", "-p", macSystemKeychain)...)
 	return []byte(out), err
 }
 

@@ -219,3 +219,26 @@ func TestNoLocalCAIn(t *testing.T) {
 		}
 	}
 }
+
+// Removing a team root that is no longer in the keychain succeeds, and only the
+// exact certificate counts as there.
+func TestNoTeamRootInReadsTheKeychain(t *testing.T) {
+	root, other := teamRootPEM(t, nil), teamRootPEM(t, nil)
+	block, _ := pem.Decode(root)
+	fp := fmt.Sprintf("%X", sha1.Sum(block.Bytes))
+	for name, tc := range map[string]struct {
+		out  []byte
+		err  error
+		want bool
+	}{
+		"there":            {append(slices.Clone(other), root...), nil, false},
+		"same name, other": {other, nil, true},
+		"empty keychain":   {nil, nil, true},
+		// The delete then runs, and reports what is wrong.
+		"unreadable": {nil, errors.New("boom"), false},
+	} {
+		if got := noTeamRootIn(tc.out, tc.err, fp); got != tc.want {
+			t.Errorf("%s: noTeamRootIn = %v, want %v", name, got, tc.want)
+		}
+	}
+}

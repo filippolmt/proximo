@@ -778,9 +778,9 @@ Read what the certificate names:
   Chrome shows a warning that cannot be clicked through, Firefox
   `SEC_ERROR_UNKNOWN_ISSUER`. Install it
   ([enrolling a colleague](sharing-setup.md#enrolling-a-colleague)). On Linux a browser
-  that had never started has no certificate store to install into, and
-  `proximo trust <file>` warns about it: start and quit the browser once, then run
-  it again. A
+  that had never started may not have it: Firefox makes its certificate store at its
+  first start. Start and quit the browser once, then run `proximo trust <file>`
+  again. A
   `sudo proximo trust` from before proximo refused `sudo` also left it out
   ([cleaning up](#proximo-was-run-under-sudo)).
 - **The intermediate has expired.** proximo keeps issuing valid leaves under it,

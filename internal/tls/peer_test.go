@@ -155,7 +155,7 @@ func TestTeamRootSystemTrustOnLinux(t *testing.T) {
 		t.Fatal(err)
 	}
 	r := &recordRunner{}
-	if err := installTeamRootSystemTrust(r, path); err != nil {
+	if err := InstallTeamRootSystemTrust(r, path); err != nil {
 		t.Fatal(err)
 	}
 	if err := removeTeamRootSystemTrust(r, "ABCD"); err != nil {

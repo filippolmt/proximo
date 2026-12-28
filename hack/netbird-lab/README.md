@@ -79,8 +79,8 @@ resolvectl query proximo-doctor.nobody.mesh.internal      # control: no answer
 
 Run `trust` **without** `sudo`: it asks for `sudo` itself. Under `sudo`, Ubuntu sets
 `HOME=/root`, so proximo refuses to run. `trust` with a file mints no local CA and needs no
-Docker. Chrome's NSS store, `~/.pki/nssdb`, exists only once Chrome has run: start and quit
-Chrome once before `trust`, then fully restart it.
+Docker. `trust` creates Chrome's NSS store, `~/.pki/nssdb`, when Chrome has never run, and
+warns about it; fully restart Chrome afterwards.
 A snap Chromium or Firefox keeps its own NSS store: use the deb Chrome.
 
 ## 4. The acceptance items

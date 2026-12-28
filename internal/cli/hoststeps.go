@@ -35,7 +35,7 @@ type hostStep struct {
 // applies the list forward; uninstall reverts it in reverse, so a mutation can
 // never be applied without a matching reversal. Privileged exec is routed
 // through r so the sequence is testable with a fake Runner. The team root step
-// records what it trusted in cfg, which install saves.
+// saves what it trusted in cfg itself.
 func hostSteps(r platform.Runner, cfg *config.Config) []hostStep {
 	tld := cfg.TLD
 	hasCA := func() bool { return tls.CheckCA() == nil }
@@ -89,7 +89,7 @@ func hostSteps(r platform.Runner, cfg *config.Config) []hostStep {
 				return nil
 			}
 			if err := trustTeamRoot(r, cfg); err != nil {
-				fmt.Fprintf(os.Stderr, "proximo: warning: the team root was not trusted: %v\n", err)
+				fmt.Fprintf(os.Stderr, "proximo: warning: the team root is not in every trust store: %v\n", err)
 			}
 			return nil
 		},
