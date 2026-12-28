@@ -6,6 +6,7 @@ import (
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 
 	"github.com/filippolmt/proximo/internal/checks"
@@ -290,11 +291,10 @@ func newConfigUnsetCmd() *cobra.Command {
 // requirePeerValues refuses, with a Remedy, when one of the named values is
 // unset — the first missing one, in the order they are set.
 func requirePeerValues(cfg config.Config, names ...string) error {
-	set := map[string]string{"machine": cfg.Machine, "peer-suffix": cfg.PeerSuffix, "team-root": cfg.TeamRoot}
-	arg := map[string]string{"machine": "<label>", "peer-suffix": "<suffix>", "team-root": "<path>"}
+	missing := docker.ReadSharing(cfg).Missing
 	for _, n := range names {
-		if set[n] == "" {
-			return fmt.Errorf("%s is not configured\n    Remedy: proximo config %s %s", n, n, arg[n])
+		if slices.Contains(missing, n) {
+			return fmt.Errorf("%s is not configured\n    Remedy: %s", n, docker.PeerValueCommand(n))
 		}
 	}
 	return nil

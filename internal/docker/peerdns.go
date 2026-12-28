@@ -49,18 +49,6 @@ func peerRemoveCmd(roles []string) []string {
 	return append([]string{"--profile", peerProfile, "rm", "-s", "-f"}, roles...)
 }
 
-// peerConfigured reports whether the peer services belong in the stack:
-// machine, peer-suffix and an address it can answer with. The address is
-// judged again here, so a value saved before config address refused IPv6, or
-// a hand-edited file, yields no service rather than one that crash-loops.
-func peerConfigured(cfg config.Config) bool {
-	if cfg.Machine == "" || cfg.PeerSuffix == "" {
-		return false
-	}
-	_, err := config.ParseAddress(cfg.Address)
-	return err == nil
-}
-
 // composePeerRoles returns the peer services the Compose file materialized
 // last time describes — the only state in which unsetting a value leaves them
 // behind to remove.

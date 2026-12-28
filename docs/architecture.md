@@ -238,6 +238,22 @@ How a route labelled `proximo.share` reaches a colleague's browser — the how-t
 [sharing.md](sharing.md), the label [routing.md](routing.md#proximoshare--share-a-route-with-colleagues).
 Every part of it is inert on a machine that has not opted in.
 
+### The sharing states
+
+One module turns the configuration and the installed intermediate into one state
+(`internal/docker/sharing.go`); every reader of the peer-sharing values asks it,
+so a partly configured machine gets one answer. The states are ordered:
+
+| State | Needs, besides the state above | Who asks for it |
+| --- | --- | --- |
+| Not configured | — | the peer Checks, which are then Skipped |
+| Names known | machine label and Peer suffix | `proximo errors`, to recognise a peer name |
+| Served | team root and an intermediate for this machine's subtree | `proximo status`, the `peer-routes` Check, the watcher's peer material |
+| Resolvable | a usable (IPv4) address | `proximo status`, to warn when it is not reached |
+
+The state also lists the missing values. The peer DNS service and the peer relay
+cut across it: they need the names and a usable address, and no certificate.
+
 ### The peer DNS service
 
 *[Constraints](sharing.md#constraints) 6, 9. [ADR 0013](adr/0013-proximo-answers-the-peer-subtree.md).*
@@ -264,8 +280,8 @@ for its names; nothing else answers for it with a stale address.
   start; in a service of its own it fails alone. Every interface is not an
   option: Docker refuses a second publish of the loopback port, and it would
   expose the listener on the LAN.
-- **Present if and only if** `machine`, the Peer suffix and `address` are all
-  configured. In any other state the service is absent from the materialised
+- **Present if and only if** `machine`, the Peer suffix and a usable `address`
+  are all configured. In any other state the service is absent from the materialised
   Compose file, which is then byte-identical to that of a machine that does not
   share; configured, the service is appended after the others and is
   profile-gated, so the core `up` never waits on it. The certificates are not

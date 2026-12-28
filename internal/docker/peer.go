@@ -85,45 +85,13 @@ func (rc routedContainer) peerHosts(tld string, p PeerNames) (hosts, outside, to
 	return hosts, outside, tooLong
 }
 
-// PeerMissing lists the values a shared route needs that this machine lacks,
-// in the order `proximo status` names them: the words of the config
-// subcommands. An intermediate constrained to another machine label or suffix
-// counts as missing.
-func PeerMissing(cfg config.Config) []string {
-	var missing []string
-	for _, v := range []struct{ name, value string }{
-		{"machine", cfg.Machine}, {"peer-suffix", cfg.PeerSuffix},
-		{"address", cfg.Address}, {"team-root", cfg.TeamRoot},
-	} {
-		if v.value == "" {
-			missing = append(missing, v.name)
-		}
-	}
-	if _, ok := tls.IntermediateFor(cfg.Machine, cfg.PeerSuffix); !ok {
-		missing = append(missing, "intermediate")
-	}
-	return missing
-}
-
-// PeerServed reports whether the peer router may be emitted: the machine label,
-// the Peer suffix, the team root and the intermediate are all configured. The
-// address is not needed for it — without one the names do not resolve, which
-// is a stated state rather than a reason to withhold the route.
-func PeerServed(missing []string) bool {
-	for _, m := range missing {
-		if m != "address" {
-			return false
-		}
-	}
-	return true
-}
-
 // copyPeer places the peer material into the stack's ca directory when the
 // peer router may be emitted, and removes it otherwise — so withdrawing a
 // value withdraws every peer router at the next `up`.
 func copyPeer(caDir, certDir string, cfg config.Config) error {
+	sharing := ReadSharing(cfg)
 	files := []string{peerFile, peerIntermediateFile, peerKeyFile}
-	if certDir == "" || !PeerServed(PeerMissing(cfg)) {
+	if certDir == "" || sharing.State < SharingServed {
 		for _, f := range files {
 			if err := os.Remove(filepath.Join(caDir, f)); err != nil && !os.IsNotExist(err) {
 				return err
@@ -131,7 +99,7 @@ func copyPeer(caDir, certDir string, cfg config.Config) error {
 		}
 		return nil
 	}
-	names, err := json.Marshal(PeerNames{Machine: cfg.Machine, Suffix: cfg.PeerSuffix})
+	names, err := json.Marshal(sharing.Names)
 	if err != nil {
 		return err
 	}

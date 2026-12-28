@@ -9,21 +9,23 @@ import (
 
 func TestPeerCell(t *testing.T) {
 	served := docker.Route{Share: true, Peer: "api.studio-01.mesh.internal", PeerQualified: "api.shop.studio-01.mesh.internal"}
+	on := docker.Sharing{State: docker.SharingResolvable}
 	cases := []struct {
 		name    string
 		r       docker.Route
-		missing []string
+		sharing docker.Sharing
 		want    string
 	}{
-		{"served", served, nil, "https://api.studio-01.mesh.internal  + api.shop.studio-01.mesh.internal"},
-		{"not shared", docker.Route{}, nil, ""},
-		{"one missing", served, []string{"machine"}, warnPrefix + "proximo.share is set; not served on its peer names (machine is not configured)"},
-		{"several missing", served, []string{"machine", "address", "intermediate"}, warnPrefix + "proximo.share is set; not served on its peer names (machine, address and intermediate are not configured)"},
-		{"lost a Collision", docker.Route{Share: true, Collision: true, PeerQualified: "api.blog.studio-01.mesh.internal"}, nil, "https://api.blog.studio-01.mesh.internal"},
-		{"TCP route", docker.Route{ShareTCP: true}, nil, warnPrefix + "proximo.share ignored on a TCP route"},
+		{"served", served, on, "https://api.studio-01.mesh.internal  + api.shop.studio-01.mesh.internal"},
+		{"not shared", docker.Route{}, on, ""},
+		{"one missing", served, docker.Sharing{Missing: []string{"machine"}}, warnPrefix + "proximo.share is set; not served on its peer names (machine is not configured)"},
+		{"several missing", served, docker.Sharing{Missing: []string{"machine", "address", "intermediate"}}, warnPrefix + "proximo.share is set; not served on its peer names (machine, address and intermediate are not configured)"},
+		{"only the address missing", served, docker.Sharing{State: docker.SharingServed, Missing: []string{"address"}}, "https://api.studio-01.mesh.internal  + api.shop.studio-01.mesh.internal  " + warnPrefix + "these names do not resolve (address is not configured)"},
+		{"lost a Collision", docker.Route{Share: true, Collision: true, PeerQualified: "api.blog.studio-01.mesh.internal"}, on, "https://api.blog.studio-01.mesh.internal"},
+		{"TCP route", docker.Route{ShareTCP: true}, on, warnPrefix + "proximo.share ignored on a TCP route"},
 	}
 	for _, tc := range cases {
-		if got := peerCell(tc.r, tc.missing); got != tc.want {
+		if got := peerCell(tc.r, tc.sharing); got != tc.want {
 			t.Errorf("%s: peerCell = %q, want %q", tc.name, got, tc.want)
 		}
 	}

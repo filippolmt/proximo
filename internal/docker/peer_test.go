@@ -162,18 +162,6 @@ func TestCopyPeerIsInertUnconfigured(t *testing.T) {
 	}
 }
 
-func TestPeerMissing(t *testing.T) {
-	t.Setenv("HOME", t.TempDir())
-	if got := PeerMissing(config.Default()); !slices.Equal(got, []string{"machine", "peer-suffix", "address", "team-root", "intermediate"}) {
-		t.Errorf("PeerMissing(unset) = %v", got)
-	}
-	cfg := config.Default()
-	cfg.Machine, cfg.PeerSuffix, cfg.TeamRoot = "studio-01", "mesh.internal", "/team-root.crt"
-	if got := PeerMissing(cfg); !slices.Equal(got, []string{"address", "intermediate"}) {
-		t.Errorf("PeerMissing = %v", got)
-	}
-}
-
 func TestShareIgnoredOnATCPRoute(t *testing.T) {
 	c := makeSummary(map[string]string{
 		proximoHostsLabel:   "db.test",

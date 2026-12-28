@@ -11,6 +11,7 @@ import (
 
 	"github.com/filippolmt/proximo/internal/config"
 	"github.com/filippolmt/proximo/internal/dns"
+	"github.com/filippolmt/proximo/internal/docker"
 	"github.com/filippolmt/proximo/internal/tls"
 )
 
@@ -30,16 +31,27 @@ const (
 // would see.
 const intermediateMargin = 30 * 24 * time.Hour
 
-// peerSkip is the Skip a peer Check returns when a value it needs is unset,
-// or when the configuration could not be read at all; ok means it may run.
-func peerSkip(env Env, needAddress bool) (Result, bool) {
-	p := env.Peer
-	switch {
-	case env.ConfigErr != nil:
+// sharingOf is the sharing state this Env describes. An intermediate that cannot
+// be read counts as missing here: why it cannot is peer-intermediate's answer.
+func sharingOf(env Env) docker.Sharing {
+	intermediate, err := env.Intermediate()
+	if err != nil {
+		intermediate = nil
+	}
+	return docker.SharingOf(env.Peer, intermediate)
+}
+
+// peerSkip is the Skip a peer Check returns on a machine with no peer names,
+// or — for the Checks that ask the peer services — with no usable address, or
+// when the configuration could not be read at all; ok means it may run.
+func peerSkip(env Env, needServices bool) (Result, bool) {
+	if env.ConfigErr != nil {
 		return Skipped("the configuration could not be read: %v", env.ConfigErr), false
-	case needAddress && (p.Machine == "" || p.PeerSuffix == "" || p.Address == ""):
-		return Skipped("machine, peer-suffix or address is not configured"), false
-	case p.Machine == "" || p.PeerSuffix == "":
+	}
+	switch sharing := sharingOf(env); {
+	case needServices && !sharing.HasPeerServices():
+		return Skipped("machine, peer-suffix or a usable address is not configured"), false
+	case sharing.State < docker.SharingNamesKnown:
 		return Skipped("machine or peer-suffix is not configured"), false
 	}
 	return Result{}, true
@@ -120,6 +132,12 @@ func peerChecks(env Env) []Check {
 					if !slices.Contains(containers, r.Container) {
 						containers = append(containers, r.Container)
 					}
+				}
+				// The missing value comes before a label mistake: until it is set,
+				// no shared route is served at all.
+				if sharing := sharingOf(env); shared > 0 && sharing.State < docker.SharingServed {
+					unserved := fmt.Sprintf("%d shared route(s) not served: %s", shared, sharing.MissingNote())
+					return Failed(docker.PeerValueCommand(sharing.Missing[0]), "%s", strings.Join(append([]string{unserved}, faults...), "; "))
 				}
 				if len(faults) > 0 {
 					return Failed("docker inspect --format '{{json .Config.Labels}}' "+strings.Join(containers, " "), "%s", strings.Join(faults, "; "))

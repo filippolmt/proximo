@@ -108,15 +108,13 @@ func newStatusCmd() *cobra.Command {
 			// something about, not inventory: they belong to `proximo doctor`,
 			// the only command that prints a Remedy. status keeps its per-route
 			// notes, which are facts about what is reachable right now.
-			// Peer names are printed only when the route is served on them:
-			// with any value missing, the cell names what is missing instead.
-			missing := docker.PeerMissing(cfg)
-			// The same rule the watcher serves peer routers by, so the --json
-			// document and the inventory file agree; a missing address still
-			// warns in the PEER cell, because the names then resolve nowhere.
-			peer := docker.PeerNames{}
-			if docker.PeerServed(missing) {
-				peer = docker.PeerNames{Machine: cfg.Machine, Suffix: cfg.PeerSuffix}
+			// Peer names are listed only when the route is served on them, the
+			// rule the watcher serves peer routers by, so the table, the --json
+			// document and the inventory file agree.
+			sharing := docker.ReadSharing(cfg)
+			var peer docker.PeerNames
+			if sharing.State >= docker.SharingServed {
+				peer = sharing.Names
 			}
 			routes, err := docker.Routes(ctx, cfg.TLD, peer)
 			if err != nil {
@@ -175,7 +173,7 @@ func newStatusCmd() *cobra.Command {
 				}
 				cells := []string{r.Container, val}
 				if anyPeer {
-					cells = append(cells, peerCell(r, missing))
+					cells = append(cells, peerCell(r, sharing))
 				}
 				if anyMW {
 					cells = append(cells, strings.Join(r.Middlewares, ", "))
@@ -195,34 +193,31 @@ func newStatusCmd() *cobra.Command {
 
 // peerCell renders a route's PEER cell, mirroring the URL cell: the Bare peer
 // name with https://, the Qualified one bare after "  + ". A shared route not
-// served on its peer names says which values are missing — a fact, never a
-// command. With the mesh down the cell is unchanged: proximo cannot observe it.
-func peerCell(r docker.Route, missing []string) string {
+// served on its peer names says which values are missing, and one served on
+// names that do not resolve says so — a fact, never a command. With the mesh
+// down the cell is unchanged: proximo cannot observe it.
+func peerCell(r docker.Route, sharing docker.Sharing) string {
 	switch {
 	case r.ShareTCP:
 		return warnPrefix + "proximo.share ignored on a TCP route"
 	case !r.Share:
 		return ""
-	case len(missing) > 0:
-		verb := "is"
-		if len(missing) > 1 {
-			verb = "are"
-		}
-		return fmt.Sprintf("%sproximo.share is set; not served on its peer names (%s %s not configured)", warnPrefix, joinAnd(missing), verb)
-	case r.Peer == "" && r.PeerQualified != "":
-		return "https://" + r.PeerQualified
-	case r.Peer == "":
+	case sharing.State < docker.SharingServed:
+		return fmt.Sprintf("%sproximo.share is set; not served on its peer names (%s)", warnPrefix, sharing.MissingNote())
+	}
+	var cell string
+	switch {
+	case r.Peer == "" && r.PeerQualified == "":
 		return ""
-	case r.PeerQualified != "":
-		return "https://" + r.Peer + "  + " + r.PeerQualified
+	case r.Peer == "":
+		cell = "https://" + r.PeerQualified
+	case r.PeerQualified == "":
+		cell = "https://" + r.Peer
+	default:
+		cell = "https://" + r.Peer + "  + " + r.PeerQualified
 	}
-	return "https://" + r.Peer
-}
-
-// joinAnd joins words with commas and a final "and".
-func joinAnd(words []string) string {
-	if len(words) < 2 {
-		return strings.Join(words, "")
+	if sharing.State < docker.SharingResolvable {
+		cell += fmt.Sprintf("  %sthese names do not resolve (%s)", warnPrefix, sharing.MissingNote())
 	}
-	return strings.Join(words[:len(words)-1], ", ") + " and " + words[len(words)-1]
+	return cell
 }

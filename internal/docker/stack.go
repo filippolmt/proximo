@@ -135,7 +135,7 @@ func materialize(tld, certDir, image string, cfg config.Config) (string, error) 
 	if err := writeDevOverride(dir, image); err != nil {
 		return "", err
 	}
-	if peerConfigured(cfg) {
+	if ReadSharing(cfg).HasPeerServices() {
 		if err := appendPeerServices(dir, cfg); err != nil {
 			return "", err
 		}
@@ -441,7 +441,7 @@ func convergeCore(c Composer, tld, certDir string, opts ConvergeOpts) (string, e
 	// A value unset since the last converge leaves peer services that only the
 	// previous Compose file still describes: remove them before that file is
 	// rewritten. A machine that never configured them runs nothing here.
-	if stack, err := StackDir(); err == nil && !peerConfigured(cfg) {
+	if stack, err := StackDir(); err == nil && !ReadSharing(cfg).HasPeerServices() {
 		if roles := composePeerRoles(stack); len(roles) > 0 {
 			if err := c.Compose(stack, peerRemoveCmd(roles)...); err != nil {
 				fmt.Fprintf(os.Stderr, "⚠ %s: could not remove the peer services: %v\n", strings.Join(roles, ", "), err)
@@ -470,12 +470,12 @@ func convergeCore(c Composer, tld, certDir string, opts ConvergeOpts) (string, e
 	}
 	if wasEverywhere {
 		note := "traefik: now listening on 127.0.0.1 only; routes are no longer reachable from other hosts"
-		if peerConfigured(cfg) {
+		if ReadSharing(cfg).HasPeerServices() {
 			note += " (shared routes still are, on the mesh address)"
 		}
 		fmt.Fprintln(os.Stderr, note)
 	}
-	if peerConfigured(cfg) {
+	if ReadSharing(cfg).HasPeerServices() {
 		startPeerServices(c, dir, tld, cfg)
 	}
 	// The down took the observability profile with it; its env files and hub

@@ -804,7 +804,16 @@ handshake, so it feels like a distant server, not like localhost.
 
 ## A shared route is not served on its peer names
 
-`peer-routes` failed: a label on a shared route cannot take effect. Either a
+`peer-routes` failed, for one of two reasons.
+
+**A value is missing.** The Detail says `not served` and names what this machine
+lacks; no shared route answers on its peer names until `team-root` and an
+intermediate for this machine's label and suffix are there. The Remedy is the
+command for the first missing value: run it, then `proximo doctor` again for the
+next. For the intermediate it is `proximo config csr`, the first step of the
+ceremony ([enrolling a sharing machine](sharing-setup.md#enrolling-a-sharing-machine)).
+
+**A label on a shared route cannot take effect.** Either a
 declared host is outside the TLD, so it has no peer names, or the route is a TCP
 route, which is never shared. `docker inspect <container>` shows the labels; drop
 `proximo.share` or the TCP label, or move the host under the TLD.
