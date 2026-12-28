@@ -157,6 +157,37 @@ func TestAHostKeepsOnlyTheIncidentsOfTheServicesServingIt(t *testing.T) {
 	}
 }
 
+// The Service behind a host is behind it whether its requests failed or not, and
+// whether or not they are listed.
+func TestAHostFindsItsServicesFromRequestsTheListingLeavesOut(t *testing.T) {
+	m := newFakeMachine()
+	m.requested(clock("14:05:00"), time.Second, "GET", "web.test", "/", 200, "shop-web-1:8080")
+	m.declared("i-shop", "14:06:00", "shop/web", docker.IncidentExited, 1)
+
+	a := mustAsk(t, m, question{host: "web.test"})
+	if got := incidentIDs(a); len(a.Exchanges) != 0 || !slices.Equal(got, []string{"i-shop"}) {
+		t.Errorf("clean request: Exchanges = %+v, Incidents = %v, want only i-shop", a.Exchanges, got)
+	}
+
+	m.requested(clock("14:07:00"), time.Second, "GET", "web.test", "/", 502, "blog-web-1:8080")
+	a = mustAsk(t, m, question{host: "web.test", limit: 1})
+	if got := incidentIDs(a); len(a.Exchanges) != 1 || !slices.Equal(got, []string{"i-shop"}) {
+		t.Errorf("beyond the limit: Exchanges = %+v, Incidents = %v, want one Exchange and i-shop", a.Exchanges, got)
+	}
+}
+
+func TestALimitCountsOnlyTheServiceAskedFor(t *testing.T) {
+	m := newFakeMachine()
+	m.requested(clock("14:03:00"), time.Second, "GET", "web.test", "/older", 502, "shop-web-1:8080")
+	m.requested(clock("14:04:00"), time.Second, "GET", "web.test", "/newer", 502, "shop-web-1:8080")
+	m.requested(clock("14:05:00"), time.Second, "GET", "blog.test", "/", 502, "blog-web-1:8080")
+
+	a := mustAsk(t, m, question{service: "shop/web", limit: 1})
+	if len(a.Exchanges) != 1 || a.Exchanges[0].Path != "/newer" {
+		t.Errorf("Exchanges = %+v, want shop/web's most recent one", a.Exchanges)
+	}
+}
+
 func TestAnAmbiguousServiceIsAnError(t *testing.T) {
 	_, err := newFakeMachine().ask(t, question{service: "web"})
 	if err == nil || !strings.Contains(err.Error(), "blog/web, shop/web") {

@@ -10,7 +10,7 @@ A transcript is the application's own output, quoted with no redaction: it may c
 What proximo can see of shop-worker-1 right now: running for <age>, restarted 2 times, and it last wrote <age> ago.
 $ proximo errors --since 2026-08-31T13:50:00Z --service worker --json
 {
-  "exchanges": null,
+  "exchanges": [],
   "incidents": [
     {
       "id": "i-new",

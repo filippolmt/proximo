@@ -4,7 +4,7 @@ Nothing for shop/importer in this window: no Exchange it served, and no Incident
 Widen the window with --since. A container that is alive and stuck declares no Incident, so an empty listing means proximo saw nothing happen — not that nothing is wrong.
 $ proximo errors --since 2026-08-31T13:50:00Z --service shop/importer --json
 {
-  "exchanges": null,
+  "exchanges": [],
   "incidents": [],
   "transcripts": {},
   "notes": [

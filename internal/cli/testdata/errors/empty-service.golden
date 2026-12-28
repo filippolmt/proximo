@@ -5,7 +5,7 @@ What proximo can see of shop-worker-1 right now: running for <age>, restarted 2 
 Whether that is wrong is not proximo's to say: a consumer with nothing to do and one blocked on a slow query look the same from outside the container, and only the project knows whether work was waiting.
 $ proximo errors --since 2026-08-31T13:50:00Z --service worker --json
 {
-  "exchanges": null,
+  "exchanges": [],
   "incidents": [],
   "transcripts": {},
   "readings": [

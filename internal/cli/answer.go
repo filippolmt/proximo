@@ -111,11 +111,15 @@ func answerTo(ctx context.Context, q question, s sources) (answer, error) {
 		peer = docker.PeerNames{Machine: cfg.Machine, Suffix: cfg.PeerSuffix}
 	}
 	markPeer(window, peer)
-	a.Exchanges = inspect.Select(window, q.host, q.since, q.limit, !q.all)
-	grouped := byService(s.containers, a.Exchanges)
+	// Grouped before the clean requests and the limit are taken out: which
+	// Service is behind a host does not depend on what is listed, and the limit
+	// counts what was asked for.
+	grouped := byService(s.containers, inspect.Select(window, q.host, q.since, 0, false))
+	asked := window
 	if a.service != "" {
-		a.Exchanges = grouped[a.service]
+		asked = grouped[a.service]
 	}
+	a.Exchanges = inspect.Select(asked, q.host, q.since, q.limit, !q.all)
 	// An Incident carries no host, so a --host narrows it by the service
 	// that served that host's requests rather than dropping every one.
 	var narrowed map[docker.Service]bool
