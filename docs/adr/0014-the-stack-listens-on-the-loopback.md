@@ -66,5 +66,6 @@ refused for the DNS listener.
   the macOS limit of `peer-dns`: a machine that cannot reach its own mesh address
   ([#144](https://github.com/filippolmt/proximo/issues/144)) fails it while
   colleagues are served.
-- **The router a shared route gets on `web`** for `proximo.redirect` is reached by
-  nothing over the mesh; whether to remove it is a separate question.
+- **The router a shared route got on `web`** for `proximo.redirect` was reached by
+  nothing over the mesh, and was removed
+  ([#174](https://github.com/filippolmt/proximo/issues/174)).
