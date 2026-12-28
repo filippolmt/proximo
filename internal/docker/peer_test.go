@@ -4,6 +4,8 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"os"
+	"path/filepath"
+	"regexp"
 	"slices"
 	"strings"
 	"testing"
@@ -61,9 +63,9 @@ func TestPeerHosts(t *testing.T) {
 	}
 }
 
-// The peer router is the local websecure one through other names: same service,
-// same middleware chain, Host never rewritten. The redirect stays local: no peer
-// reaches the web entrypoint.
+// The peer router is the local one through other names, on the peer entrypoint:
+// same service, same middleware chain, Host never rewritten. The redirect stays
+// local: no peer reaches the web entrypoint.
 func TestRenderRouterPeer(t *testing.T) {
 	rc := sharedRoute([]string{"api.test"}, "shop")
 	rc.redirect = true
@@ -76,7 +78,7 @@ func TestRenderRouterPeer(t *testing.T) {
 		t.Errorf("the local routers changed:\n%s", out)
 	}
 	peerRule := "\"Host(`api.studio-01.mesh.internal`) || Host(`api.shop.studio-01.mesh.internal`)\""
-	want := "    proximo-api-peer:\n      entryPoints:\n        - websecure\n      rule: " + peerRule + "\n      service: proximo-api\n      middlewares:\n        - proximo-api-cors\n      tls: {}\n"
+	want := "    proximo-api-peer:\n      entryPoints:\n        - peer,proximo\n      rule: " + peerRule + "\n      service: proximo-api\n      middlewares:\n        - proximo-api-cors\n      tls: {}\n"
 	if !strings.Contains(out, want) {
 		t.Errorf("missing\n%s\nin\n%s", want, out)
 	}
@@ -85,6 +87,57 @@ func TestRenderRouterPeer(t *testing.T) {
 	}
 	if strings.Contains(out, "Host:") || strings.Contains(out, "customRequestHeaders") {
 		t.Errorf("the peer router rewrites a header:\n%s", out)
+	}
+}
+
+// The peer relay reaches the peer entrypoint alone, so a router on it is a
+// router on the mesh: over everything the Watcher writes in every routing case,
+// the peer routers and no other are there.
+func TestOnlyPeerRoutersUseThePeerEntryPoint(t *testing.T) {
+	files, err := filepath.Glob("testdata/routeplan/*.golden")
+	if err != nil {
+		t.Fatal(err)
+	}
+	router := regexp.MustCompile(`(?m)^    (\S+):\n      entryPoints:\n((?:        - .+\n)+)`)
+	peers := 0
+	for _, f := range files {
+		for _, m := range router.FindAllStringSubmatch(string(mustRead(t, f)), -1) {
+			isPeer := strings.HasSuffix(m[1], "-peer")
+			if isPeer {
+				peers++
+			}
+			if onPeer := m[2] == "        - peer,proximo\n"; onPeer != isPeer || strings.Contains(m[2], "peer") != isPeer {
+				t.Errorf("%s: router %s is on\n%s", f, m[1], m[2])
+			}
+		}
+	}
+	if peers == 0 {
+		t.Error("no case has a peer router")
+	}
+}
+
+// No label can put a native router on the peer entrypoint: Traefik splits an
+// entryPoints label on its commas, and a router that names no entrypoint gets
+// the asDefault ones. Everything else the peer entrypoint does is websecure's,
+// merged from it. The relay targets it, and the host never publishes it.
+func TestThePeerEntryPointIsForPeerRoutersAlone(t *testing.T) {
+	yml := string(mustRead(t, "assets/traefik/traefik.yml"))
+	for name, want := range map[string]string{
+		"web":       "\n  web:\n    address: \":80\"\n    asDefault: true\n",
+		"websecure": "\n  websecure: &websecure\n    address: \":443\"\n    asDefault: true\n",
+		"peer":      "\n  peer,proximo:\n    <<: *websecure\n    address: \":8443\"\n    asDefault: false\n\n",
+	} {
+		if !strings.Contains(yml, want) {
+			t.Errorf("traefik.yml: want the %s entrypoint to be%s", name, want)
+		}
+	}
+	cfg := config.Default()
+	cfg.Address = "100.89.88.2"
+	if got := peerRelayService(cfg); !strings.Contains(got, `PROXIMO_RELAY_TARGET: "traefik:8443"`) {
+		t.Errorf("the relay does not target the peer entrypoint:\n%s", got)
+	}
+	if compose := string(mustRead(t, "assets/docker-compose.yml")); strings.Contains(compose, "8443") {
+		t.Error("docker-compose.yml mentions the peer entrypoint's port: it must never be published")
 	}
 }
 

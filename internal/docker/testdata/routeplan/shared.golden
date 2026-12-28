@@ -79,7 +79,7 @@ http:
         - proximo-shop-api-redirect
     proximo-shop-api-peer:
       entryPoints:
-        - websecure
+        - peer,proximo
       rule: "Host(`api.studio-01.mesh.internal`) || Host(`api.shop.studio-01.mesh.internal`)"
       service: proximo-shop-api
       tls: {}
@@ -118,7 +118,7 @@ http:
       tls: {}
     proximo-shop-web-peer:
       entryPoints:
-        - websecure
+        - peer,proximo
       rule: "Host(`web.studio-01.mesh.internal`) || Host(`web.shop.studio-01.mesh.internal`)"
       service: proximo-shop-web
       tls: {}
@@ -139,7 +139,7 @@ http:
       tls: {}
     proximo-work-api-peer:
       entryPoints:
-        - websecure
+        - peer,proximo
       rule: "Host(`api.work.studio-01.mesh.internal`)"
       service: proximo-work-api
       tls: {}

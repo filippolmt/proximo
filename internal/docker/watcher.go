@@ -801,12 +801,12 @@ func renderRouter(rc routedContainer) []byte {
 		fmt.Fprintf(&b, "      service: %s\n", service)
 	}
 
-	// writeWebsecureRouter emits a websecure router. The peer router is the local one
-	// through the peer names: same service, same middleware chain, Host never
-	// rewritten.
-	writeWebsecureRouter := func(routerID, rule string) {
+	// writeTLSRouter emits an HTTPS router. The peer router is the local one through
+	// the peer names, on the peer entrypoint: same service, same middleware chain,
+	// Host never rewritten.
+	writeTLSRouter := func(routerID, entryPoint, rule string) {
 		fmt.Fprintf(&b, "    %s:\n", routerID)
-		b.WriteString("      entryPoints:\n        - websecure\n")
+		fmt.Fprintf(&b, "      entryPoints:\n        - %s\n", entryPoint)
 		writeRuleAndService(rule)
 		if len(websecureMW) > 0 {
 			b.WriteString("      middlewares:\n")
@@ -819,7 +819,7 @@ func renderRouter(rc routedContainer) []byte {
 
 	b.WriteString("http:\n")
 	b.WriteString("  routers:\n")
-	writeWebsecureRouter(id, rule)
+	writeTLSRouter(id, "websecure", rule)
 	if rc.redirect {
 		// HTTP router on :80 for the same rule plus the redirectScheme
 		// middleware it references. Strip is not applied here: the redirect
@@ -832,7 +832,7 @@ func renderRouter(rc routedContainer) []byte {
 		fmt.Fprintf(&b, "        - %s\n", redirectID)
 	}
 	if len(rc.peer) > 0 {
-		writeWebsecureRouter(id+"-peer", hostRule(rc.peer, rc.path))
+		writeTLSRouter(id+"-peer", peerEntryPoint, hostRule(rc.peer, rc.path))
 	}
 	// middlewares: is a sibling of routers:/services: under http:, so emitting
 	// it here (before services) is order-free. The curated, strip, and redirect

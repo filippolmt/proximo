@@ -336,8 +336,8 @@ func TestRenderRouterRedirect(t *testing.T) {
 	}
 }
 
-// TestTraefikEntryPointsHardened: both entry points drop aliased header names and
-// reject %00, and the compose file pins a Traefik that knows aliasHeadersStrategy
+// TestTraefikEntryPointsHardened: every entry point drops aliased header names and
+// rejects %00, and the compose file pins a Traefik that knows aliasHeadersStrategy
 // (v3.7.12+): an older one refuses the whole config and serves no route.
 func TestTraefikEntryPointsHardened(t *testing.T) {
 	data, err := assets.ReadFile("assets/traefik/traefik.yml")
@@ -348,7 +348,7 @@ func TestTraefikEntryPointsHardened(t *testing.T) {
 	// (verified on Traefik v3.7.19, whose static loader honours `<<:`). Checked
 	// per entry-point block, so a setting moved out of the anchor is caught.
 	yml := string(data)
-	webAt, secureAt := strings.Index(yml, "\n  web:\n"), strings.Index(yml, "\n  websecure:\n")
+	webAt, secureAt := strings.Index(yml, "\n  web:\n"), strings.Index(yml, "\n  websecure: &websecure\n")
 	if webAt < 0 || secureAt < webAt {
 		t.Fatalf("traefik.yml: want a web entry point followed by websecure")
 	}

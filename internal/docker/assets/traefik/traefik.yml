@@ -39,18 +39,30 @@ entryPoints:
   # CGI backends read them as X-Forwarded-For / X-Auth-User, so a client could
   # spoof the headers Traefik sets or an upstream auth layer would. Needs the
   # Traefik pinned in docker-compose.yml (TestTraefikEntryPointsHardened).
+  # asDefault keeps a native traefik.* router that names no entry point, HTTP or
+  # TCP, on web and websecure, and off the peer entry point below.
   web:
     address: ":80"
+    asDefault: true
     http: &hardened
       sanitizePath: true
       aliasHeadersStrategy: delete
       encodedCharacters:
         allowEncodedNullCharacter: false
-  websecure:
+  websecure: &websecure
     address: ":443"
+    asDefault: true
     http:
       <<: *hardened
       tls: {}
+  # What the mesh reaches: the peer relay copies to it, nothing publishes it on
+  # the host, and the watcher puts the peer routers alone on it (docs/adr/0014).
+  # The comma is what keeps every other router off: Traefik splits an entryPoints
+  # label on commas, so no traefik.* label can name this entry point.
+  peer,proximo:
+    <<: *websecure
+    address: ":8443"
+    asDefault: false
 
 providers:
   # Routing: opt-in only. A container is routed when it sets `traefik.enable=true`

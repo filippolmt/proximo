@@ -34,6 +34,12 @@ const (
 	peerRelayRole = "peer-relay"
 	peerDNSPort   = config.PeerDNSPort
 	peerRelayPort = config.PeerRelayPort
+
+	// peerEntryPoint is the Traefik entrypoint the relay copies to, for the peer
+	// routers alone. Its name and port are the ones traefik.yml declares, which
+	// says why the name holds a comma.
+	peerEntryPoint     = "peer,proximo"
+	peerEntryPointPort = 8443
 )
 
 // peerRoles are the peer services, in the order they are appended.
@@ -95,18 +101,22 @@ func peerDNSService(cfg config.Config) string {
 }
 
 // peerRelayService runs the peer relay, which copies TCP from the mesh
-// address to Traefik. Its target is the binary's own default, traefik:443.
+// address to Traefik's peer entrypoint. The target is spelled out rather than
+// left to the binary, whose default was :443, every local route, before the peer
+// entrypoint existed: --image can run such a binary.
 func peerRelayService(cfg config.Config) string {
 	return fmt.Sprintf(`
   %s:
-    # The peer relay: copies TCP from the mesh address to Traefik, which
-    # listens on the loopback only. TLS terminates at Traefik, SNI intact.
+    # The peer relay: copies TCP from the mesh address to Traefik's peer
+    # entry point, which serves the shared routes alone. TLS terminates at
+    # Traefik, SNI intact.
 %s    entrypoint: ["/usr/local/bin/peerrelay"]
     environment:
       PROXIMO_RELAY_LISTEN: ":%d"
+      PROXIMO_RELAY_TARGET: "traefik:%d"
     ports:
       - "%s:%d:%d/tcp"
-%s`, peerRelayRole, peerServiceBase, peerRelayPort, cfg.Address, peerRelayPort, peerRelayPort, stackLabels(peerRelayRole))
+%s`, peerRelayRole, peerServiceBase, peerRelayPort, peerEntryPointPort, cfg.Address, peerRelayPort, peerRelayPort, stackLabels(peerRelayRole))
 }
 
 // peerServiceBase is what every peer service shares: the stack image, the

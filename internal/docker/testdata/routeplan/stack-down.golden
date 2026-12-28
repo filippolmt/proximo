@@ -39,7 +39,7 @@ http:
       tls: {}
     proximo-shop-api-peer:
       entryPoints:
-        - websecure
+        - peer,proximo
       rule: "Host(`api.studio-01.mesh.internal`) || Host(`api.shop.studio-01.mesh.internal`)"
       service: proximo-shop-api
       tls: {}

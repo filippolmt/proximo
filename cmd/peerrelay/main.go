@@ -1,5 +1,5 @@
 // Command peerrelay is the peer relay: it accepts TCP on this machine's mesh
-// address and copies every connection, byte for byte, to Traefik's websecure
+// address and copies every connection, byte for byte, to Traefik's peer
 // entrypoint over the Stack network. TLS terminates at Traefik, so the SNI a
 // colleague's browser sends arrives intact. It exists so Traefik itself can
 // stay on the loopback (docs/adr/0014-the-stack-listens-on-the-loopback.md).
@@ -15,7 +15,7 @@ import (
 
 func main() {
 	listen := getenv("PROXIMO_RELAY_LISTEN", ":443")
-	target := getenv("PROXIMO_RELAY_TARGET", "traefik:443")
+	target := getenv("PROXIMO_RELAY_TARGET", "traefik:8443")
 	ln, err := net.Listen("tcp", listen)
 	if err != nil {
 		log.Fatalf("proximo peer-relay: %v", err)
