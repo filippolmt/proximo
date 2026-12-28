@@ -6,6 +6,7 @@ package docker
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"embed"
 	"errors"
 	"fmt"
@@ -265,9 +266,14 @@ func writeEnv(stackDir, tld, image, subnet string) error {
 	// proximo.version label) so the running stack's version can be read back for
 	// skew detection; PROXIMO_IMAGE is the image every proximo service runs, and
 	// is stamped back as proximo.image so a stack can never run one thing and
-	// declare another.
-	content := fmt.Sprintf("PROXIMO_TLD=%s\n%s=%s\nPROXIMO_VERSION=%s\n%s=%s\n",
-		tld, imageEnvKey, image, version.Version, subnetEnvKey, subnet)
+	// declare another. PROXIMO_TRAEFIK_CONFIG recreates Traefik when its file
+	// changes under an unchanged version, as between two dev builds.
+	traefikConfig, err := os.ReadFile(filepath.Join(stackDir, "traefik", "traefik.yml"))
+	if err != nil {
+		return err
+	}
+	content := fmt.Sprintf("PROXIMO_TLD=%s\n%s=%s\nPROXIMO_VERSION=%s\n%s=%s\nPROXIMO_TRAEFIK_CONFIG=%x\n",
+		tld, imageEnvKey, image, version.Version, subnetEnvKey, subnet, sha256.Sum256(traefikConfig))
 	return os.WriteFile(filepath.Join(stackDir, ".env"), []byte(content), 0o644)
 }
 
@@ -441,9 +447,18 @@ func convergeCore(d convergeDeps, tld string, opts ConvergeOpts) (string, error)
 	peerServices := ReadSharing(cfg).HasPeerServices()
 	// A value unset since the last converge leaves peer services that only the
 	// previous Compose file still describes: remove them before that file is
-	// rewritten. A machine that never configured them runs nothing here.
-	if stack, err := StackDir(); err == nil && !peerServices {
-		if roles := composePeerRoles(stack); len(roles) > 0 {
+	// rewritten. A machine that never configured them runs nothing here. A relay
+	// that reaches every route goes first too: whatever fails after this, it is
+	// no longer up.
+	if stack, err := StackDir(); err == nil {
+		var roles []string
+		switch {
+		case !peerServices:
+			roles = composePeerRoles(stack)
+		case relayReachesEveryRoute(stack):
+			roles = []string{PeerRelay.Role}
+		}
+		if len(roles) > 0 {
 			if err := d.compose.Compose(stack, peerRemoveCmd(roles)...); err != nil {
 				fmt.Fprintf(os.Stderr, "⚠ %s: could not remove the peer services: %v\n", strings.Join(roles, ", "), err)
 			}

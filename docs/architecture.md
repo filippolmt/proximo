@@ -102,7 +102,7 @@ services speaking a label contract it has never seen
 | **watcher** | `proximo` (`watcher`) | Reads container labels, writes Traefik dynamic config + per-container certificates, and attaches Traefik and the inspector to backend networks. Records [Incidents](observability.md#incidents--what-the-runtime-declared) from the Docker event stream and publishes them on a loopback-only read API for `proximo errors`. Keeps the [effective-route inventory](cli.md#proximo-config-inventory-dir) in `~/.proximo/data/inventory`. Mounts the Docker socket and the CA. |
 | **inspector** | `proximo` (`inspector`) | The [Inspection](observability.md#inspection--what-the-browser-saw) hop. In the request path only for containers labelled `proximo.inspect`; idle otherwise. Publishes a loopback-only read API for `proximo errors` and holds Exchanges in memory, never on disk. |
 | **peer-dns** | `proximo` (`dnsserver`) | Only on a machine that [shares](sharing.md): answers this machine's peer subtree on its mesh address, `<address>:5354`, and refuses every other name. Profile-gated and not a core service — see [the peer DNS service](#the-peer-dns-service). |
-| **peer-relay** | `proximo` (`peerrelay`) | Only on a machine that [shares](sharing.md): published on `<address>:443`, copies TCP to Traefik, which listens on the loopback only. Profile-gated and not a core service — see [the peer relay](#the-peer-relay). |
+| **peer-relay** | `proximo` (`peerrelay`) | Only on a machine that [shares](sharing.md): published on `<address>:443`, copies TCP to Traefik's peer entrypoint, which serves the shared routes alone. Profile-gated and not a core service — see [the peer relay](#the-peer-relay). |
 
 The watcher and Traefik share the host directory `~/.proximo/data/traefik`
 (**bind-mounted** into both at `/etc/traefik/dynamic`, not a Docker named volume):
@@ -420,9 +420,15 @@ for its names; nothing else answers for it with a stale address.
 
 Traefik is published on `127.0.0.1` only, so a colleague's request cannot reach
 it directly. The peer relay is what listens on `<address>:443`: it accepts TCP
-and copies each connection, byte for byte, to `traefik:443` over the Stack
-network.
+and copies each connection, byte for byte, to Traefik's **peer entrypoint**,
+`traefik:8443`, over the Stack network.
 
+- **The peer entrypoint holds the peer routers and nothing else**, so a local
+  name sent to `<address>:443` gets Traefik's 404. It is never published on the
+  host, and takes every other setting from `websecure`. Native `traefik.*`
+  routers stay off it: one that names no entrypoint gets `web` and `websecure`,
+  the `asDefault` ones, and no label can name this one, `peer,proximo`
+  ([why](adr/0014-the-stack-listens-on-the-loopback.md)).
 - **TLS terminates at Traefik.** The relay reads nothing, so the SNI a
   colleague's browser sends arrives intact and [the peer route](#the-peer-route)
   matches it as before.
@@ -441,7 +447,7 @@ network.
 *[Constraints](sharing.md#constraints) 1, 4. [ADR 0012](adr/0012-a-peer-host-is-answered-without-rewriting-host.md).*
 
 For a shared HTTP route the watcher writes a **second router** on the
-`websecure` entrypoint. Its rule is the alternation of the route's peer names
+[peer entrypoint](#the-peer-relay), the only kind of router there. Its rule is the alternation of the route's peer names
 (with the route's path prefix, when it has one); it points at the **same
 service** as the local router — the Inspection hop's, when the route is
 inspected — and carries the **same middleware chain**. `Host` is never rewritten.

@@ -53,6 +53,9 @@ services:
       - __DATADIR__/traefik:/etc/traefik/dynamic
     labels:
       - "proximo.role=traefik"
+      # The digest of traefik.yml: Compose does not hash what a bind mount holds,
+      # and Traefik reads the file only at startup, so this is what recreates it.
+      - "proximo.traefik-config=${PROXIMO_TRAEFIK_CONFIG:-}"
       - "proximo.version=${PROXIMO_VERSION:-dev}"
 
   dns:

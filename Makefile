@@ -34,7 +34,7 @@ OPEN         := $(if $(filter darwin,$(GOOS)),open,xdg-open)
 
 .PHONY: build build-all test test-image doc fmt fmt-check check vet tidy check-links skill-refs \
 	install up down status doctor errors uninstall \
-	demo demo-down e2e e2e-inspect e2e-transcript e2e-incident e2e-down clean
+	demo demo-down e2e e2e-inspect e2e-transcript e2e-incident e2e-peer e2e-down clean
 
 # ---- Build (Go runs in Docker) ------------------------------------------------
 
@@ -125,7 +125,7 @@ status: build
 
 ## doctor: report every check on this host, with a remedy per failure
 doctor: build
-	$(BIN) doctor
+	PROXIMO_SRC="$(SRC)" $(BIN) doctor
 
 ## errors: show Exchanges from inspected routes (ARGS="--host web.test --json")
 errors: build
@@ -147,7 +147,7 @@ demo:
 demo-down:
 	docker compose -f $(DEMO_COMPOSE) down
 
-## e2e: install + start demo + open browser
+## e2e: install + start demo + check it over trusted HTTPS + open browser
 e2e: install
 	docker compose -f $(DEMO_COMPOSE) up -d
 	$(BIN) status
@@ -157,6 +157,15 @@ e2e: install
 	echo " $$got" | grep -q " $$want " \
 		|| { echo "FAIL: proximo_default is on '$$got', the stack declares '$$want'"; exit 1; }; \
 	echo "OK: proximo_default is on the declared $$want"
+	@# Plain curl on purpose: --resolve, -k or --cacert would bypass what install set up.
+	@echo "==> waiting for $(DEMO_URL) through the system resolver and trust store"
+	@end=$$(( $$(date +%s) + 30 )); \
+	until got=$$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' $(DEMO_URL) 2>&1) && [ "$$got" = 200 ]; do \
+		[ $$(date +%s) -lt $$end ] \
+			|| { echo "FAIL: $(DEMO_URL) gave no 200 with a valid certificate in 30s, last: $$got"; exit 1; }; \
+		sleep 1; \
+	done; \
+	echo "OK: $(DEMO_URL) answers 200 with a trusted certificate"
 	-$(OPEN) $(DEMO_URL)
 
 ## e2e-inspect: prove Inspection end to end (stack must be installed/up)
@@ -257,6 +266,13 @@ e2e-incident: build
 		|| { echo "FAIL: the readings did not print after the listing"; exit 1; }
 	@echo "OK: a container with no route produced an Incident, and its window quoted the container's output"
 	$(BIN) errors --service worker
+
+## e2e-peer: prove that the mesh reaches shared routes and nothing else
+# Unlike the other e2e targets it needs no stack and touches none on this host:
+# it runs its own Docker daemon in a privileged container and removes it.
+e2e-peer:
+	$(MAKE) build GOOS=linux
+	hack/e2e-peer/run.sh bin/$(BINARY)-linux-$(GOARCH)
 
 ## e2e-down: stop demo and uninstall (restore the host)
 e2e-down: build

@@ -298,7 +298,7 @@ type StackInfo struct {
 const traefikRole = "traefik"
 
 // listenRoles are the stack services that carry routed traffic.
-var listenRoles = []string{traefikRole, peerRelayRole}
+var listenRoles = []string{traefikRole, PeerRelay.Role}
 
 // OnEveryInterface reports whether any routed-traffic port is published on an
 // unspecified address, which puts every route on the LAN.

@@ -26,8 +26,8 @@ TCP to Traefik over the Stack network.
    `.test` nor trusts the local CA.
 2. **The relay copies bytes, nothing else.** TLS terminates at Traefik, so the
    SNI a colleague's browser sends arrives intact and the peer router of
-   [ADR 0012](0012-a-peer-host-is-answered-without-rewriting-host.md) is
-   unchanged. No PROXY protocol: nothing in proximo reads the client address,
+   [ADR 0012](0012-a-peer-host-is-answered-without-rewriting-host.md) matches it
+   as before. No PROXY protocol: nothing in proximo reads the client address,
    and Docker Desktop already rewrites it.
 3. **It lives and fails with the peer DNS service.** Same profile, same
    if-and-only-if (machine, Peer suffix and address configured), started after
@@ -36,6 +36,15 @@ TCP to Traefik over the Stack network.
    on an address no interface holds leaves the container `created`.
 4. **Only `:443`.** The mesh admits TCP 443 and 5354 between peers, nothing else
    ([sharing.md — Constraints](../sharing.md#constraints)).
+5. **The relay reaches the peer routers and nothing else.** It copies to a
+   **peer entrypoint** of its own, `:8443` inside the Traefik container and never
+   published on the host. As first shipped it copied to `websecure`, which serves
+   every local route: a peer that sent `Host: <name>.test` got unshared routes and
+   the dashboard ([#246](https://github.com/filippolmt/proximo/issues/246)).
+   `web` and `websecure` are `asDefault`, so a native `traefik.*` router, HTTP or
+   TCP, that names no entrypoint stays on those two. One that names its own cannot
+   name this one: it is called `peer,proximo`, and Traefik splits an `entryPoints`
+   label on its commas.
 
 ## Considered options
 
@@ -50,6 +59,14 @@ already has its own address.
 **Add `<address>:443` to Traefik's own publishes.** Rejected: whenever the mesh
 is down at start, Traefik would stay `created` and `.test` would go down with it.
 
+**A peer entrypoint with an ordinary name, and a deny router for each native rule
+that names it.** Rejected: the watcher would write the refusal after Traefik starts
+serving the rule, an HTTP deny router does not cover a TCP rule, and a rule at
+Traefik's maximum priority ties with its own refusal.
+
+**A relay that filters by SNI.** Rejected: `Host` is inside the TLS stream, so a
+peer could still send a shared name's SNI and an unshared `Host`.
+
 **Keep every interface on a machine that shares.** Rejected: a sharing machine
 would put every route — shared or not — on the LAN, the exposure ADR 0013
 refused for the DNS listener.
@@ -63,9 +80,11 @@ refused for the DNS listener.
   it, and warns when that is an unspecified address.
 - **A shared request's client address is the relay's** in Traefik's access log.
 - **`doctor` gains `peer-relay`**, a TLS handshake on `<address>:443`. It inherits
-  the macOS limit of `peer-dns`: a machine that cannot reach its own mesh address
-  ([#144](https://github.com/filippolmt/proximo/issues/144)) fails it while
-  colleagues are served.
+  the limit of `peer-dns`: on a machine that cannot reach its own mesh address it is
+  skipped, on the same proof
+  ([ADR 0013](0013-proximo-answers-the-peer-subtree.md#consequences)).
+- **A peer name is served through the relay only.** On `127.0.0.1:443` Traefik
+  answers 404 for it.
 - **The router a shared route got on `web`** for `proximo.redirect` was reached by
   nothing over the mesh, and was removed
   ([#174](https://github.com/filippolmt/proximo/issues/174)).

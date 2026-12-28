@@ -29,12 +29,10 @@ are the questions a heading does not answer:
 | What a domain term means, and which words to avoid | [GLOSSARY.md](GLOSSARY.md) |
 | Why a design is the way it is, and what was rejected | [docs/adr/](docs/adr/) |
 | Routing label contract & port resolution; which hosts are reserved for the stack | [docs/routing.md — The proximo labels](docs/routing.md#the-proximo-labels), [proximo.hosts](docs/routing.md#proximohosts--opt-in-and-pick-the-hosts) |
-| Sharing a route with colleagues, and the team setup steps in order | [docs/sharing.md](docs/sharing.md), [docs/sharing-setup.md](docs/sharing-setup.md) |
-| How peer routes, peer leaves and the peer DNS service are built, and why they are inert unconfigured | [docs/architecture.md — Peer sharing](docs/architecture.md#peer-sharing), [docs/adr/0010–0013](docs/adr/) |
+| Sharing a route with colleagues: the team setup in order, how it is built and why it is inert unconfigured, checking it on a real mesh by hand | [docs/sharing.md](docs/sharing.md), [docs/sharing-setup.md](docs/sharing-setup.md), [docs/architecture.md — Peer sharing](docs/architecture.md#peer-sharing), [docs/adr/0010–0014](docs/adr/), [hack/netbird-lab/README.md](hack/netbird-lab/README.md) |
 | What a Check reports, and why `status` never prints a Remedy | [docs/cli.md — proximo doctor](docs/cli.md#proximo-doctor) |
 | The Skill proximo ships to agents, and what makes a copy Managed | [docs/skill.md](docs/skill.md) |
-| Transcript, Incident, Reading, Inspection: what each records, and what proximo refuses to store or conclude | [docs/observability.md](docs/observability.md), [docs/adr/0006–0008](docs/adr/) |
-| The `proximo errors` output contract & the DOM snapshot | [docs/cli.md — proximo errors](docs/cli.md#proximo-errors) |
+| Transcript, Incident, Reading, Inspection: what each records, what proximo refuses to store or conclude, and the `proximo errors` output contract | [docs/observability.md](docs/observability.md), [docs/adr/0006–0008](docs/adr/), [docs/cli.md — proximo errors](docs/cli.md#proximo-errors) |
 
 ## Conventions & gotchas
 

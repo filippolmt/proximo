@@ -367,7 +367,7 @@ healthy)` rather than as a working URL.
 
 ## A request header or path never reaches the container
 
-Traefik's entry points drop and reject two request shapes before any route sees
+Traefik's entrypoints drop and reject two request shapes before any route sees
 them:
 
 - **A header whose name holds anything but letters, digits and `-`** —
@@ -836,16 +836,25 @@ complete a TLS handshake on `<address>:443`. The causes are the same for both:
   once the address appears; `proximo up` retries now.
 - The stack's watcher is down, so nothing retries: `proximo up`.
 - `config address` is not this machine's address on the mesh.
-- **On macOS, the machine cannot reach its own mesh address**, and the Detail
-  says the address is held by an interface. The query from the machine to itself
-  times out although colleagues get an answer
-  ([#144](https://github.com/filippolmt/proximo/issues/144)). Ask from another
-  machine on the mesh: `dig @<address> -p 5354 proximo-doctor.<machine>.<suffix>`
-  for `peer-dns`, `openssl s_client -connect <address>:443 -servername
-  proximo-doctor.<machine>.<suffix>` for `peer-relay`.
+- The service is not running, or not published on the address (the Detail says
+  so): `proximo up`.
 
-Until this passes, the nameserver group that routes the subtree to this machine
-resolves nothing — which is why it is created only after this passes.
+**Skipped, because this machine cannot reach its own mesh address.** Only another
+machine on the mesh can say whether the service answers
+([when proximo skips, and what the skip can hide](cli.md#the-peer-checks)). Run
+there the command the Detail prints:
+
+- `peer-dns`: `dig @<address> -p 5354 proximo-doctor.<machine>.<suffix> +short`
+  prints `<address>`.
+- `peer-relay`: `openssl s_client -connect <address>:443 -servername
+  proximo-doctor.<machine>.<suffix>` prints a certificate.
+
+No answer there is a real failure: `proximo down`, then `proximo up`, starts the
+service afresh.
+
+Until the peer DNS service answers, the nameserver group that routes the subtree
+to this machine resolves nothing — which is why it waits for
+[the go-ahead](sharing-setup.md#enrolling-a-sharing-machine).
 
 ## This machine's peer names do not resolve
 

@@ -46,8 +46,9 @@ type Env struct {
 	TLD string
 	// CLIVersion is the version of this binary, compared against the stack's.
 	CLIVersion string
-	// CanonicalImage is the stack image this CLI pins itself to.
-	CanonicalImage string
+	// PinnedImage is the stack image an `up` without --image runs: the one this
+	// CLI pins, or the local build of a PROXIMO_SRC checkout.
+	PinnedImage string
 
 	// CAPath and ResolverPath are the two host artifacts that together mean
 	// "installed": the CA on disk and the file pointing the TLD at proximo.
@@ -108,6 +109,12 @@ type Env struct {
 	// InterfaceAddrs lists every interface address of this machine, so a
 	// failed peer DNS bind can say whether the mesh address is held at all.
 	InterfaceAddrs func() ([]net.Addr, error)
+	// DialUnheld dials TCP to an address on a port nobody holds. Anything but a
+	// timeout means this machine reaches the address.
+	DialUnheld func(ctx context.Context, address string) error
+	// PeerPublished reports whether Docker has a peer service running and
+	// published on address.
+	PeerPublished func(ctx context.Context, svc docker.PeerService, address string) (bool, error)
 	// TLSHandshake completes a TLS handshake with addr for serverName, without
 	// judging the certificate: it proves something answered TLS there.
 	TLSHandshake func(ctx context.Context, addr, serverName string) error
@@ -141,10 +148,12 @@ func DefaultEnv(tld string) (Env, error) {
 		Intermediate:        tls.Intermediate,
 		QueryAt:             dns.QueryAt,
 		InterfaceAddrs:      net.InterfaceAddrs,
+		DialUnheld:          dialUnheld,
+		PeerPublished:       docker.PeerPublished,
 		TLSHandshake:        tlsHandshake,
 		TLD:                 tld,
 		CLIVersion:          version.Version,
-		CanonicalImage:      docker.CanonicalImage(),
+		PinnedImage:         docker.ConvergeOpts{}.EffectiveImage(),
 		CAPath:              caPath,
 		ResolverPath:        resolverPath,
 		ResolverRemedy:      dns.ResolverRemedy(),
@@ -244,10 +253,23 @@ func held(port int, proto string) bool {
 	return c.Close() == nil
 }
 
-// dialTimeout bounds the TCP question. It only ever dials loopback, where a
-// listener answers or the kernel refuses immediately; the timeout is for the
-// pathological case, not the normal one.
+// dialTimeout bounds the TCP questions. They only ever dial an address of this
+// machine, where a listener answers or the kernel refuses immediately; the
+// timeout is for the pathological case, not the normal one.
 const dialTimeout = time.Second
+
+// unheldPort is tcpmux: privileged, so no ordinary process holds it, and
+// obsolete, so no service does.
+const unheldPort = "1"
+
+func dialUnheld(ctx context.Context, address string) error {
+	d := net.Dialer{Timeout: dialTimeout}
+	c, err := d.DialContext(ctx, "tcp", net.JoinHostPort(address, unheldPort))
+	if err != nil {
+		return err
+	}
+	return c.Close()
+}
 
 // handshakeTimeout bounds the TLS questions. Unlike dialTimeout it also covers
 // the mesh address, where a dropped packet looks like silence, and a listener

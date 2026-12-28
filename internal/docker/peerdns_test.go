@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -85,11 +86,11 @@ func TestComposeGainsThePeerDNSService(t *testing.T) {
 		`PROXIMO_PEER_ADDRESS: "100.89.88.2"`,
 		`"100.89.88.2:5354:5354/udp"`,
 		`"100.89.88.2:5354:5354/tcp"`,
-		`"proximo.role=` + peerDNSRole + `"`,
+		`"proximo.role=` + PeerDNS.Role + `"`,
 		"\n  peer-relay:\n",
 		`entrypoint: ["/usr/local/bin/peerrelay"]`,
 		`"100.89.88.2:443:443/tcp"`,
-		`"proximo.role=` + peerRelayRole + `"`,
+		`"proximo.role=` + PeerRelay.Role + `"`,
 	} {
 		if !strings.Contains(got, want) {
 			t.Errorf("Compose file lacks %q", want)
@@ -142,8 +143,8 @@ func (f *failingComposer) Compose(dir string, args ...string) error {
 // The watcher starts a created or exited peer service, and nothing else.
 func TestWatcherRestartsPeerDNS(t *testing.T) {
 	f := &fakeDocker{containers: []container.Summary{
-		{ID: "peer", State: container.StateCreated, Labels: map[string]string{RoleLabel: peerDNSRole}},
-		{ID: "relay", State: container.StateExited, Labels: map[string]string{RoleLabel: peerRelayRole}},
+		{ID: "peer", State: container.StateCreated, Labels: map[string]string{RoleLabel: PeerDNS.Role}},
+		{ID: "relay", State: container.StateExited, Labels: map[string]string{RoleLabel: PeerRelay.Role}},
 		{ID: "dns", State: container.StateExited, Labels: map[string]string{RoleLabel: "dns"}},
 		{ID: "app", State: container.StateExited, Labels: map[string]string{}},
 	}}
@@ -214,7 +215,7 @@ func TestConvergeRemovesAStalePeerDNS(t *testing.T) {
 // stopping it leaves `stack` passing (Acceptance 13).
 func TestPeerDNSIsNotACoreRole(t *testing.T) {
 	if missing := (StackInfo{Running: true, Roles: []string{"traefik", "dns", "watcher"}}).MissingRoles(); len(missing) != 0 {
-		t.Errorf("a stack without %s is missing %v", peerDNSRole, missing)
+		t.Errorf("a stack without %s is missing %v", PeerDNS.Role, missing)
 	}
 }
 
@@ -277,7 +278,7 @@ func TestConvergeRemovesOnlyThePeerServicesTheFileDefines(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	old := string(data)[:strings.Index(string(data), "\n  "+peerRelayRole+":\n")+1]
+	old := string(data)[:strings.Index(string(data), "\n  "+PeerRelay.Role+":\n")+1]
 	if err := os.WriteFile(file, []byte(old), 0o644); err != nil {
 		t.Fatal(err)
 	}
@@ -290,7 +291,80 @@ func TestConvergeRemovesOnlyThePeerServicesTheFileDefines(t *testing.T) {
 	if err := convergeWith(convergeDeps{c, fakeStackReader{}, io.Discard}, "test", ConvergeOpts{Image: img}); err != nil {
 		t.Fatal(err)
 	}
-	if len(c.cmds) == 0 || !slices.Equal(c.cmds[0], peerRemoveCmd([]string{peerDNSRole})) {
-		t.Errorf("first command %v, want %v", c.cmds, peerRemoveCmd([]string{peerDNSRole}))
+	if len(c.cmds) == 0 || !slices.Equal(c.cmds[0], peerRemoveCmd([]string{PeerDNS.Role})) {
+		t.Errorf("first command %v, want %v", c.cmds, peerRemoveCmd([]string{PeerDNS.Role}))
+	}
+}
+
+// A relay from before the peer entrypoint reaches every route: it is removed
+// before the core converge, so a converge that then fails leaves it down (#246).
+func TestConvergeRemovesARelayThatReachesEveryRouteFirst(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	savePeerDNSConfig(t)
+	img := "ghcr.io/filippolmt/proximo:v0.1.0"
+	converge := func() [][]string {
+		t.Helper()
+		c := &recordComposer{}
+		if err := convergeWith(convergeDeps{c, fakeStackReader{}, io.Discard}, "test", ConvergeOpts{Image: img}); err != nil {
+			t.Fatal(err)
+		}
+		return c.cmds
+	}
+	converge()
+	usual := append(composeConvergeCmds(img, false), peerUpCmd)
+	if got := converge(); !slices.EqualFunc(got, usual, slices.Equal[[]string]) {
+		t.Errorf("a current relay: ran %v, want %v", got, usual)
+	}
+	stack, err := StackDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(stack, "docker-compose.yml")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := "      PROXIMO_RELAY_TARGET: \"traefik:8443\"\n"
+	if !strings.Contains(string(data), line) {
+		t.Fatalf("Compose file lacks %q", line)
+	}
+	if err := os.WriteFile(file, []byte(strings.Replace(string(data), line, "", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := append([][]string{peerRemoveCmd([]string{PeerRelay.Role})}, usual...)
+	if got := converge(); !slices.EqualFunc(got, want, slices.Equal[[]string]) {
+		t.Errorf("an old relay: ran %v, want %v", got, want)
+	}
+}
+
+// A peer service is up for a colleague when its container runs and Docker
+// publishes its port on the mesh address, nothing less.
+func TestPeerPublished(t *testing.T) {
+	peer := func(role string, state container.ContainerState, ip string, port uint16, proto string) container.Summary {
+		return container.Summary{Labels: map[string]string{RoleLabel: role}, State: state, Ports: []container.PortSummary{
+			{PrivatePort: port, Type: proto},
+			{IP: netip.MustParseAddr(ip), PublicPort: port, PrivatePort: port, Type: proto},
+		}}
+	}
+	for name, tc := range map[string]struct {
+		c    container.Summary
+		want bool
+	}{
+		"running and published": {peer("peer-dns", container.StateRunning, "100.89.88.2", 5354, "udp"), true},
+		"paused":                {peer("peer-dns", container.StatePaused, "100.89.88.2", 5354, "udp"), false},
+		"another address":       {peer("peer-dns", container.StateRunning, "100.89.88.3", 5354, "udp"), false},
+		"another port":          {peer("peer-dns", container.StateRunning, "100.89.88.2", 5353, "udp"), false},
+		"another protocol":      {peer("peer-dns", container.StateRunning, "100.89.88.2", 5354, "tcp"), false},
+		"another role":          {peer("peer-relay", container.StateRunning, "100.89.88.2", 5354, "udp"), false},
+		"not published": {container.Summary{Labels: map[string]string{RoleLabel: "peer-dns"}, State: container.StateRunning,
+			Ports: []container.PortSummary{{PrivatePort: 5354, Type: "udp"}}}, false},
+	} {
+		if got := peerPublished([]container.Summary{tc.c}, PeerDNS, "100.89.88.2"); got != tc.want {
+			t.Errorf("%s = %v, want %v", name, got, tc.want)
+		}
+	}
+	if peerPublished(nil, PeerDNS, "100.89.88.2") {
+		t.Error("no container counts as published")
 	}
 }

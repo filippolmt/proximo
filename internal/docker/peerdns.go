@@ -29,15 +29,32 @@ import (
 // (docs/adr/0014-the-stack-listens-on-the-loopback.md). Both appear, start and
 // go together; each is restarted on its own.
 const (
-	peerProfile   = "peer"
-	peerDNSRole   = "peer-dns"
-	peerRelayRole = "peer-relay"
-	peerDNSPort   = config.PeerDNSPort
-	peerRelayPort = config.PeerRelayPort
+	peerProfile = "peer"
+
+	// peerEntryPoint is the Traefik entrypoint the relay copies to, for the peer
+	// routers alone. Its name and port are the ones traefik.yml declares, which
+	// says why the name holds a comma.
+	peerEntryPoint     = "peer,proximo"
+	peerEntryPointPort = 8443
+
+	relayTargetEnv = "PROXIMO_RELAY_TARGET"
+)
+
+// PeerService is a peer service as Docker knows it: its proximo.role, the port
+// it publishes on the mesh address, and the protocol its Check asks over.
+type PeerService struct {
+	Role  string
+	Port  int
+	Proto string
+}
+
+var (
+	PeerDNS   = PeerService{"peer-dns", config.PeerDNSPort, "udp"}
+	PeerRelay = PeerService{"peer-relay", config.PeerRelayPort, "tcp"}
 )
 
 // peerRoles are the peer services, in the order they are appended.
-var peerRoles = []string{peerDNSRole, peerRelayRole}
+var peerRoles = []string{PeerDNS.Role, PeerRelay.Role}
 
 // peerUpCmd starts the peer services after the core converge.
 var peerUpCmd = append([]string{"--profile", peerProfile, "up", "-d"}, peerRoles...)
@@ -66,6 +83,15 @@ func composePeerRoles(stackDir string) []string {
 	return roles
 }
 
+// relayReachesEveryRoute reports whether the Compose file materialized last time
+// describes a peer relay from before the peer entrypoint. Its target was the
+// binary's default, traefik:443, which serves every local route (#246).
+func relayReachesEveryRoute(stackDir string) bool {
+	data, err := os.ReadFile(filepath.Join(stackDir, "docker-compose.yml"))
+	return err == nil && strings.Contains(string(data), "\n  "+PeerRelay.Role+":\n") &&
+		!strings.Contains(string(data), relayTargetEnv)
+}
+
 // peerServices is the pair of peer services appended to the materialized
 // Compose file. Both are published only on the mesh address — every interface
 // would expose them on the LAN, and Docker refuses a second publish of the
@@ -90,23 +116,27 @@ func peerDNSService(cfg config.Config) string {
     ports:
       - "%s:%d:%d/udp"
       - "%s:%d:%d/tcp"
-%s`, peerDNSRole, subtree, peerServiceBase, peerDNSPort, subtree, cfg.Address,
-		cfg.Address, peerDNSPort, peerDNSPort, cfg.Address, peerDNSPort, peerDNSPort, stackLabels(peerDNSRole))
+%s`, PeerDNS.Role, subtree, peerServiceBase, PeerDNS.Port, subtree, cfg.Address,
+		cfg.Address, PeerDNS.Port, PeerDNS.Port, cfg.Address, PeerDNS.Port, PeerDNS.Port, stackLabels(PeerDNS.Role))
 }
 
 // peerRelayService runs the peer relay, which copies TCP from the mesh
-// address to Traefik. Its target is the binary's own default, traefik:443.
+// address to Traefik's peer entrypoint. The target is spelled out rather than
+// left to the binary, whose default was :443, every local route, before the peer
+// entrypoint existed: --image can run such a binary.
 func peerRelayService(cfg config.Config) string {
 	return fmt.Sprintf(`
   %s:
-    # The peer relay: copies TCP from the mesh address to Traefik, which
-    # listens on the loopback only. TLS terminates at Traefik, SNI intact.
+    # The peer relay: copies TCP from the mesh address to Traefik's peer
+    # entrypoint, which serves the shared routes alone. TLS terminates at
+    # Traefik, SNI intact.
 %s    entrypoint: ["/usr/local/bin/peerrelay"]
     environment:
       PROXIMO_RELAY_LISTEN: ":%d"
+      %s: "traefik:%d"
     ports:
       - "%s:%d:%d/tcp"
-%s`, peerRelayRole, peerServiceBase, peerRelayPort, cfg.Address, peerRelayPort, peerRelayPort, stackLabels(peerRelayRole))
+%s`, PeerRelay.Role, peerServiceBase, PeerRelay.Port, relayTargetEnv, peerEntryPointPort, cfg.Address, PeerRelay.Port, PeerRelay.Port, stackLabels(PeerRelay.Role))
 }
 
 // peerServiceBase is what every peer service shares: the stack image, the

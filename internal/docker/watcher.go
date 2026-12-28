@@ -775,19 +775,19 @@ func renderRouter(rc routedContainer) []byte {
 	// The dashboard self-route has no backend to inspect.
 	inspecting := rc.inspect && !rc.internal
 
-	// The websecure router references its curated middlewares in the fixed chain
+	// The HTTPS routers reference their curated middlewares in the fixed chain
 	// order auth -> cors -> headers, then the path-strip (closest to the backend).
-	websecureMW := rc.mw.chainRefs(id)
+	tlsMW := rc.mw.chainRefs(id)
 	if stripping {
-		websecureMW = append(websecureMW, stripID)
+		tlsMW = append(tlsMW, stripID)
 	}
 	if inspecting {
-		websecureMW = append(websecureMW, inspectID)
+		tlsMW = append(tlsMW, inspectID)
 	}
 
 	var b strings.Builder
 	// writeRuleAndService emits the rule, prefix-length priority, and service —
-	// shared verbatim by the websecure router and the optional web (redirect)
+	// shared verbatim by the HTTPS routers and the optional web (redirect)
 	// router. Priority from prefix byte length makes the most specific prefix
 	// win, and keeps a bare host (no priority => Traefik default) below any
 	// PathPrefix.
@@ -801,16 +801,16 @@ func renderRouter(rc routedContainer) []byte {
 		fmt.Fprintf(&b, "      service: %s\n", service)
 	}
 
-	// writeWebsecureRouter emits a websecure router. The peer router is the local one
-	// through the peer names: same service, same middleware chain, Host never
-	// rewritten.
-	writeWebsecureRouter := func(routerID, rule string) {
+	// writeTLSRouter emits an HTTPS router. The peer router is the local one through
+	// the peer names, on the peer entrypoint: same service, same middleware chain,
+	// Host never rewritten.
+	writeTLSRouter := func(routerID, entryPoint, rule string) {
 		fmt.Fprintf(&b, "    %s:\n", routerID)
-		b.WriteString("      entryPoints:\n        - websecure\n")
+		fmt.Fprintf(&b, "      entryPoints:\n        - %s\n", entryPoint)
 		writeRuleAndService(rule)
-		if len(websecureMW) > 0 {
+		if len(tlsMW) > 0 {
 			b.WriteString("      middlewares:\n")
-			for _, name := range websecureMW {
+			for _, name := range tlsMW {
 				fmt.Fprintf(&b, "        - %s\n", name)
 			}
 		}
@@ -819,7 +819,7 @@ func renderRouter(rc routedContainer) []byte {
 
 	b.WriteString("http:\n")
 	b.WriteString("  routers:\n")
-	writeWebsecureRouter(id, rule)
+	writeTLSRouter(id, "websecure", rule)
 	if rc.redirect {
 		// HTTP router on :80 for the same rule plus the redirectScheme
 		// middleware it references. Strip is not applied here: the redirect
@@ -832,7 +832,7 @@ func renderRouter(rc routedContainer) []byte {
 		fmt.Fprintf(&b, "        - %s\n", redirectID)
 	}
 	if len(rc.peer) > 0 {
-		writeWebsecureRouter(id+"-peer", hostRule(rc.peer, rc.path))
+		writeTLSRouter(id+"-peer", peerEntryPoint, hostRule(rc.peer, rc.path))
 	}
 	// middlewares: is a sibling of routers:/services: under http:, so emitting
 	// it here (before services) is order-free. The curated, strip, and redirect

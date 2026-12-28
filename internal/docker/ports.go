@@ -2,6 +2,7 @@ package docker
 
 import (
 	"context"
+	"slices"
 	"strconv"
 
 	"github.com/moby/moby/api/types/container"
@@ -30,6 +31,25 @@ type PortOwner struct {
 // loopback-specific bind succeed while another process holds the wildcard
 // address, which is exactly how Docker publishes :80 and :443.
 func LoopbackPorts(ctx context.Context) (map[string]PortOwner, error) {
+	cs, err := listContainers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return portOwners(cs), nil
+}
+
+// PeerPublished reports whether svc is running and publishes its port on
+// address. LoopbackPorts cannot say: it leaves the mesh address out.
+func PeerPublished(ctx context.Context, svc PeerService, address string) (bool, error) {
+	cs, err := listContainers(ctx)
+	if err != nil {
+		return false, err
+	}
+	return peerPublished(cs, svc, address), nil
+}
+
+// listContainers is Docker's default list, the containers that are not stopped.
+func listContainers(ctx context.Context) ([]container.Summary, error) {
 	cli, err := newClient()
 	if err != nil {
 		return nil, err
@@ -37,10 +57,17 @@ func LoopbackPorts(ctx context.Context) (map[string]PortOwner, error) {
 	defer cli.Close()
 
 	res, err := cli.ContainerList(ctx, client.ContainerListOptions{})
-	if err != nil {
-		return nil, err
-	}
-	return portOwners(res.Items), nil
+	return res.Items, err
+}
+
+func peerPublished(cs []container.Summary, svc PeerService, address string) bool {
+	return slices.ContainsFunc(cs, func(c container.Summary) bool {
+		// The list also holds paused and restarting containers.
+		return c.Labels[RoleLabel] == svc.Role && c.State == container.StateRunning &&
+			slices.ContainsFunc(c.Ports, func(p container.PortSummary) bool {
+				return p.IP.String() == address && int(p.PublicPort) == svc.Port && p.Type == svc.Proto
+			})
+	})
 }
 
 // PortKey is the map key LoopbackPorts uses, e.g. "443/tcp".

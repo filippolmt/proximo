@@ -4,8 +4,11 @@ import (
 	"context"
 	"crypto/x509"
 	"errors"
+	"fmt"
 	"net"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -34,6 +37,8 @@ func sharingEnv() Env {
 		return "127.0.0.1", nil
 	}
 	env.InterfaceAddrs = func() ([]net.Addr, error) { return nil, nil }
+	env.DialUnheld = func(context.Context, string) error { return syscall.ECONNREFUSED }
+	env.PeerPublished = func(context.Context, docker.PeerService, string) (bool, error) { return true, nil }
 	env.TLSHandshake = func(_ context.Context, addr, _ string) error {
 		if addr != "100.89.88.2:443" && addr != "127.0.0.1:443" {
 			return errors.New("wrong address " + addr)
@@ -202,6 +207,118 @@ func TestPeerRelaySaysWhetherTheAddressIsHeld(t *testing.T) {
 	// The relay down says nothing about Traefik's own port.
 	if r[IDTraefikHost].Status != Pass {
 		t.Errorf("traefik-host = %+v", r[IDTraefikHost])
+	}
+}
+
+// selfUnreachableEnv is a sharing machine whose packets to its own mesh address
+// are lost, while the address is held and both peer services are published: macOS
+// with the address on a utun interface.
+func selfUnreachableEnv() Env {
+	env := sharingEnv()
+	lost := &net.OpError{Op: "read", Net: "udp", Err: os.ErrDeadlineExceeded}
+	env.QueryAt = func(context.Context, string, string) (string, error) { return "", lost }
+	env.TLSHandshake = func(_ context.Context, addr, _ string) error {
+		if addr == "127.0.0.1:443" {
+			return nil
+		}
+		return context.DeadlineExceeded
+	}
+	env.InterfaceAddrs = func() ([]net.Addr, error) {
+		return []net.Addr{&net.IPNet{IP: net.ParseIP("100.89.88.2"), Mask: net.CIDRMask(32, 32)}}, nil
+	}
+	env.DialUnheld = func(context.Context, string) error { return lost }
+	env.PeerPublished = func(_ context.Context, svc docker.PeerService, address string) (bool, error) {
+		switch got := fmt.Sprintf("%s %s:%d/%s", svc.Role, address, svc.Port, svc.Proto); got {
+		case "peer-dns 100.89.88.2:5354/udp", "peer-relay 100.89.88.2:443/tcp":
+			return true, nil
+		default:
+			return false, errors.New("wrong question " + got)
+		}
+	}
+	return env
+}
+
+// A machine that cannot reach its own mesh address cannot answer for a
+// colleague: the Checks are Skipped with the command to run from another machine,
+// and doctor exits zero.
+func TestPeerServicesSkipWhereTheMachineCannotReachItself(t *testing.T) {
+	env := selfUnreachableEnv()
+	rep := Run(context.Background(), All(env))
+	if !rep.OK() {
+		t.Errorf("failures = %+v, want none", rep.Failures())
+	}
+	r := outcomes(env)
+	for id, command := range map[string]string{
+		IDPeerDNS:   "dig @100.89.88.2 -p 5354 proximo-doctor.studio-01.mesh.internal +short",
+		IDPeerRelay: "openssl s_client -connect 100.89.88.2:443 -servername proximo-doctor.studio-01.mesh.internal",
+	} {
+		if r[id].Status != Skip || r[id].Remedy != "" || !strings.Contains(r[id].Detail, "cannot reach its own mesh address") || !strings.Contains(r[id].Detail, command) {
+			t.Errorf("%s = %+v, want a skip naming %q", id, r[id], command)
+		}
+	}
+	if r[IDMesh].Status != Skip {
+		t.Errorf("mesh = %+v, want skip behind peer-dns", r[IDMesh])
+	}
+}
+
+// Everything short of that whole picture is still a failure cured by proximo up.
+func TestPeerServicesFailWhenTheMachineIsNotTheCause(t *testing.T) {
+	cases := map[string]struct {
+		edit   func(*Env)
+		detail string
+	}{
+		"container not running and published": {func(e *Env) {
+			e.PeerPublished = func(context.Context, docker.PeerService, string) (bool, error) { return false, nil }
+		}, "is not running and published on 100.89.88.2:"},
+		"Docker does not say": {func(e *Env) {
+			e.PeerPublished = func(context.Context, docker.PeerService, string) (bool, error) {
+				return false, errors.New("daemon down")
+			}
+		}, "daemon down"},
+		"unheld dial refused": {func(e *Env) {
+			e.DialUnheld = func(context.Context, string) error { return syscall.ECONNREFUSED }
+		}, "is held by an interface"},
+		"unheld dial accepted": {func(e *Env) {
+			e.DialUnheld = func(context.Context, string) error { return nil }
+		}, "is held by an interface"},
+		"address held by no interface": {func(e *Env) {
+			e.InterfaceAddrs = func() ([]net.Addr, error) { return nil, nil }
+		}, "is held by no interface"},
+		"interfaces unreadable": {func(e *Env) {
+			e.InterfaceAddrs = func() ([]net.Addr, error) { return nil, errors.New("no") }
+		}, ""},
+		"connection refused": {func(e *Env) {
+			e.QueryAt = func(context.Context, string, string) (string, error) { return "", syscall.ECONNREFUSED }
+			e.TLSHandshake = func(context.Context, string, string) error { return syscall.ECONNREFUSED }
+		}, "refused"},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			env := selfUnreachableEnv()
+			tc.edit(&env)
+			r := outcomes(env)
+			for _, id := range []string{IDPeerDNS, IDPeerRelay} {
+				if r[id].Status != Fail || r[id].Remedy != "proximo up" || !strings.Contains(r[id].Detail, tc.detail) {
+					t.Errorf("%s = %+v, want a failure with %q", id, r[id], tc.detail)
+				}
+			}
+		})
+	}
+	env := selfUnreachableEnv()
+	env.QueryAt = func(context.Context, string, string) (string, error) { return "100.89.88.3", nil }
+	if r := outcomes(env)[IDPeerDNS]; r.Status != Fail || r.Remedy != "proximo up" {
+		t.Errorf("a wrong answer = %+v, want a failure", r)
+	}
+}
+
+// The unheld dial is made only to explain a timeout.
+func TestTheUnheldDialRunsOnlyAfterATimeout(t *testing.T) {
+	for name, env := range map[string]Env{"answering": sharingEnv(), "unconfigured": healthyEnv()} {
+		env.DialUnheld = func(context.Context, string) error {
+			t.Errorf("%s: the unheld dial ran", name)
+			return nil
+		}
+		outcomes(env)
 	}
 }
 

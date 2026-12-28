@@ -61,12 +61,31 @@ make doctor     # every check on this host, with a remedy per failure
 make errors     # Exchanges from inspected routes (ARGS="--host web.test")
 make down       # stop the stack
 make uninstall  # reverse host changes + tear down
-make e2e        # install + start the whoami demo + open https://whoami.test
+make e2e        # install + start the whoami demo + check https://whoami.test + open it
 make e2e-inspect    # prove Inspection end to end against the running stack
 make e2e-transcript # prove the Transcript end to end (real access log, real log stream)
 make e2e-incident   # prove Incidents end to end (real Docker event stream, routeless worker)
+make e2e-peer       # prove the mesh reaches shared routes and nothing else (no stack needed)
 make e2e-down   # stop demo + uninstall
 ```
+
+`make e2e` requests `https://whoami.test` with a plain `curl`, so the name goes
+through the host resolver and the certificate through the system trust store that
+`install` set up. It retries for up to 30 seconds and fails without a 200 over a
+valid certificate; failing to open a browser is ignored.
+
+The `e2e` job in `.github/workflows/ci.yml` runs `make e2e` on `ubuntu-latest`,
+on every PR that touches more than Markdown and `docs/`, and on `main` under the
+same filter. It is the only job that runs `proximo install`. When it fails, it
+prints `proximo doctor` and the logs of the stack's containers.
+
+`make e2e-peer` ([`hack/e2e-peer/run.sh`](../hack/e2e-peer/run.sh)) needs
+no stack and touches none on this host. The sharing machine is
+a Docker daemon in a privileged container, enrolled by the
+[lab ceremony](../hack/netbird-lab/ceremony.sh), and the colleague is a second
+container on the same network. It checks what the peer relay serves and what it
+refuses, then again after `proximo config subnet`, and removes what it created.
+It pulls every image afresh, so it needs the network.
 
 ## Local source builds
 
@@ -116,10 +135,17 @@ the binary (`//go:embed`), then materialized to `~/.proximo/stack/` with the
 sentinels substituted. The image ref, the TLD and the CLI version are **not**
 sentinels: they go through the generated `.env` (`PROXIMO_IMAGE`, `PROXIMO_TLD`,
 `PROXIMO_VERSION`), which is what makes an `--image` override survive a
-boot-time container restart. Two consequences:
+boot-time container restart. The `.env` also holds `PROXIMO_TRAEFIK_CONFIG`, the
+digest of the materialized `traefik.yml`, which the `traefik` service carries as
+a label. Three consequences:
 
 - **Editing an asset has no effect until the binary is rebuilt AND the stack
   re-materialized** (re-`install`/`up`/`update`).
+- **A new file on disk does not reach a running container by itself.** Compose
+  recreates a service when its definition changes, not when a bind-mounted file
+  does. The digest label turns a changed `traefik.yml` into a changed definition,
+  even between two `dev` builds; an unchanged one recreates nothing. Another
+  bind-mounted file that its service reads only at startup would need its own.
 - Installed users only get an asset fix on the **next release** — the binary
   carries its own asset copy.
 

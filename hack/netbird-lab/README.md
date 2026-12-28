@@ -39,9 +39,10 @@ key, runs `proximo trust` and `proximo up`, then `proximo doctor`. Expected:
 `peer-intermediate`, `peer-routes` and `peer-dns` pass; `mesh` fails, because nothing routes
 the subtree yet.
 
-On macOS with NetBird, `peer-dns` fails with an i/o timeout although the service works: the
-machine cannot reach its own mesh address ([#144](https://github.com/filippolmt/proximo/issues/144)).
-Query it from B instead, and treat that answer as the gate for the nameserver group:
+On macOS with NetBird, `peer-dns` and `peer-relay` are skipped, and `mesh` behind them: the
+machine cannot reach its own mesh address
+([why](../../docs/troubleshooting.md#proximo-does-not-answer-on-the-mesh-address)).
+Query it from B instead:
 
 ```sh
 dig @<A-ip> -p 5354 proximo-doctor.studio-01.mesh.internal +short   # <A-ip>
@@ -59,12 +60,14 @@ In the NetBird dashboard, in this order:
    else. A `Default` allow-all policy still admits everything: while it is enabled, the
    policy is not what is being measured. Disabling it affects every other peer on the
    account, so decide that before the lab, not during it.
-3. **Nameserver group**, created **only now that `peer-dns` passes**: domain
+3. **Nameserver group**, created **only on
+   [the go-ahead](../../docs/sharing-setup.md#enrolling-a-sharing-machine)**: domain
    `studio-01.mesh.internal`, nameserver `<A-ip>` port **5354**, **primary off**,
    **search domains off**, distributed to `proximo-lab`. Confirm the three values after
    saving: an omitted field can default to port 53 or primary on.
 
-On A, `proximo doctor`: `mesh` passes, and `https://<name>.test` still answers (constraint 6).
+On A, `proximo doctor`: `mesh` passes, or stays skipped behind `peer-dns`, and
+`https://<name>.test` still answers (constraint 6).
 
 ## 3. Enrol B
 
@@ -103,11 +106,11 @@ Each item is ticked on the issue with what was seen, including the connection ty
    `ip -4 addr show wt0` lists `<B-ip>`. Then `proximo config unset address`.
 5. **Mesh down at `proximo up`.** On A: `proximo down`, `netbird down`, `proximo up`,
    `netbird up`. Wait for the client to connect, then `proximo doctor`: `peer-dns` passes
-   with no further command.
+   with no further command. Where it is skipped, B's `dig` answers instead.
 6. **Mesh dropping under a running peer DNS service.** On A with the stack up:
    `netbird down`, `netbird up`, then `proximo doctor`, and on B
    `resolvectl query proximo-doctor.studio-01.mesh.internal`. If `peer-dns` stays failed,
-   record it: widening the watcher's restart is a new decision
+   or B gets no answer, record it: widening the watcher's restart is a new decision
    ([ADR 0013](../../docs/adr/0013-proximo-answers-the-peer-subtree.md)).
 7. **One nameless certificate.** On B, for an unshared name and an invented one:
 
@@ -119,6 +122,22 @@ Each item is ticked on the issue with what was seen, including the connection ty
    ```
 
    The two fingerprints are equal, and neither certificate has a SAN.
+8. **Nothing unshared over the mesh.** On A, pick a route without `proximo.share` that
+   answers on `https://<unshared>.test`. On B, send its local name, the dashboard's and a
+   shared one to A's mesh address:
+
+   ```sh
+   for n in <unshared>.test traefik.test <app>.studio-01.mesh.internal; do
+     curl -sk -o /dev/null -w "$n %{http_code}\n" --resolve "$n:443:<A-ip>" "https://$n/"
+   done
+   ```
+
+   The first two answer 404; the shared one answers as in item 1, so the 404s come from
+   Traefik and not from a relay that is down. `proximo status` on A lists the hosts.
+9. **Moving the Stack network.** On A: `proximo config subnet <cidr>`, a free range other
+   than the current one, then `proximo doctor`. On B, the `dig` of section 1 gives
+   `<A-ip>`, the page of item 1 opens, and item 8 gives the same answers. Put the previous
+   range back with the same command.
 
 ## 5. The team root on macOS, by SHA-1
 
