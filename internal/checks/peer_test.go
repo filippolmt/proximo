@@ -38,7 +38,7 @@ func sharingEnv() Env {
 	}
 	env.InterfaceAddrs = func() ([]net.Addr, error) { return nil, nil }
 	env.DialUnheld = func(context.Context, string) error { return syscall.ECONNREFUSED }
-	env.PeerPublished = func(context.Context, string, string, int, string) (bool, error) { return true, nil }
+	env.PeerPublished = func(context.Context, docker.PeerService, string) (bool, error) { return true, nil }
 	env.TLSHandshake = func(_ context.Context, addr, _ string) error {
 		if addr != "100.89.88.2:443" && addr != "127.0.0.1:443" {
 			return errors.New("wrong address " + addr)
@@ -227,8 +227,8 @@ func selfUnreachableEnv() Env {
 		return []net.Addr{&net.IPNet{IP: net.ParseIP("100.89.88.2"), Mask: net.CIDRMask(32, 32)}}, nil
 	}
 	env.DialUnheld = func(context.Context, string) error { return lost }
-	env.PeerPublished = func(_ context.Context, role, address string, port int, proto string) (bool, error) {
-		switch got := fmt.Sprintf("%s %s:%d/%s", role, address, port, proto); got {
+	env.PeerPublished = func(_ context.Context, svc docker.PeerService, address string) (bool, error) {
+		switch got := fmt.Sprintf("%s %s:%d/%s", svc.Role, address, svc.Port, svc.Proto); got {
 		case "peer-dns 100.89.88.2:5354/udp", "peer-relay 100.89.88.2:443/tcp":
 			return true, nil
 		default:
@@ -268,17 +268,17 @@ func TestPeerServicesFailWhenTheMachineIsNotTheCause(t *testing.T) {
 		detail string
 	}{
 		"container not running and published": {func(e *Env) {
-			e.PeerPublished = func(context.Context, string, string, int, string) (bool, error) { return false, nil }
+			e.PeerPublished = func(context.Context, docker.PeerService, string) (bool, error) { return false, nil }
 		}, "is not running and published on 100.89.88.2:"},
 		"Docker does not say": {func(e *Env) {
-			e.PeerPublished = func(context.Context, string, string, int, string) (bool, error) {
+			e.PeerPublished = func(context.Context, docker.PeerService, string) (bool, error) {
 				return false, errors.New("daemon down")
 			}
 		}, "daemon down"},
-		"probe refused": {func(e *Env) {
+		"unheld dial refused": {func(e *Env) {
 			e.DialUnheld = func(context.Context, string) error { return syscall.ECONNREFUSED }
 		}, "is held by an interface"},
-		"probe accepted": {func(e *Env) {
+		"unheld dial accepted": {func(e *Env) {
 			e.DialUnheld = func(context.Context, string) error { return nil }
 		}, "is held by an interface"},
 		"address held by no interface": {func(e *Env) {
@@ -311,11 +311,11 @@ func TestPeerServicesFailWhenTheMachineIsNotTheCause(t *testing.T) {
 	}
 }
 
-// The probe is asked only to explain a timeout.
-func TestTheProbeRunsOnlyAfterATimeout(t *testing.T) {
+// The unheld dial is made only to explain a timeout.
+func TestTheUnheldDialRunsOnlyAfterATimeout(t *testing.T) {
 	for name, env := range map[string]Env{"answering": sharingEnv(), "unconfigured": healthyEnv()} {
 		env.DialUnheld = func(context.Context, string) error {
-			t.Errorf("%s: the probe ran", name)
+			t.Errorf("%s: the unheld dial ran", name)
 			return nil
 		}
 		outcomes(env)

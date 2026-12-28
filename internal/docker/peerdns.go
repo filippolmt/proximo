@@ -29,11 +29,7 @@ import (
 // (docs/adr/0014-the-stack-listens-on-the-loopback.md). Both appear, start and
 // go together; each is restarted on its own.
 const (
-	peerProfile   = "peer"
-	peerDNSRole   = "peer-dns"
-	peerRelayRole = "peer-relay"
-	peerDNSPort   = config.PeerDNSPort
-	peerRelayPort = config.PeerRelayPort
+	peerProfile = "peer"
 
 	// peerEntryPoint is the Traefik entrypoint the relay copies to, for the peer
 	// routers alone. Its name and port are the ones traefik.yml declares, which
@@ -42,8 +38,21 @@ const (
 	peerEntryPointPort = 8443
 )
 
+// PeerService is a peer service as Docker knows it: its proximo.role, the port
+// it publishes on the mesh address, and the protocol its Check asks over.
+type PeerService struct {
+	Role  string
+	Port  int
+	Proto string
+}
+
+var (
+	PeerDNS   = PeerService{"peer-dns", config.PeerDNSPort, "udp"}
+	PeerRelay = PeerService{"peer-relay", config.PeerRelayPort, "tcp"}
+)
+
 // peerRoles are the peer services, in the order they are appended.
-var peerRoles = []string{peerDNSRole, peerRelayRole}
+var peerRoles = []string{PeerDNS.Role, PeerRelay.Role}
 
 // peerUpCmd starts the peer services after the core converge.
 var peerUpCmd = append([]string{"--profile", peerProfile, "up", "-d"}, peerRoles...)
@@ -96,8 +105,8 @@ func peerDNSService(cfg config.Config) string {
     ports:
       - "%s:%d:%d/udp"
       - "%s:%d:%d/tcp"
-%s`, peerDNSRole, subtree, peerServiceBase, peerDNSPort, subtree, cfg.Address,
-		cfg.Address, peerDNSPort, peerDNSPort, cfg.Address, peerDNSPort, peerDNSPort, stackLabels(peerDNSRole))
+%s`, PeerDNS.Role, subtree, peerServiceBase, PeerDNS.Port, subtree, cfg.Address,
+		cfg.Address, PeerDNS.Port, PeerDNS.Port, cfg.Address, PeerDNS.Port, PeerDNS.Port, stackLabels(PeerDNS.Role))
 }
 
 // peerRelayService runs the peer relay, which copies TCP from the mesh
@@ -116,7 +125,7 @@ func peerRelayService(cfg config.Config) string {
       PROXIMO_RELAY_TARGET: "traefik:%d"
     ports:
       - "%s:%d:%d/tcp"
-%s`, peerRelayRole, peerServiceBase, peerRelayPort, peerEntryPointPort, cfg.Address, peerRelayPort, peerRelayPort, stackLabels(peerRelayRole))
+%s`, PeerRelay.Role, peerServiceBase, PeerRelay.Port, peerEntryPointPort, cfg.Address, PeerRelay.Port, PeerRelay.Port, stackLabels(PeerRelay.Role))
 }
 
 // peerServiceBase is what every peer service shares: the stack image, the

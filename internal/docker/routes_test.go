@@ -322,7 +322,7 @@ func TestListensAreTraefikAndThePeerRelay(t *testing.T) {
 			{IP: lo, PublicPort: 443, PrivatePort: 443, Type: "tcp"},
 			{IP: lo, PublicPort: 80, PrivatePort: 80, Type: "tcp"},
 		}},
-		{Labels: map[string]string{RoleLabel: peerRelayRole}, Ports: []container.PortSummary{
+		{Labels: map[string]string{RoleLabel: PeerRelay.Role}, Ports: []container.PortSummary{
 			{IP: mesh, PublicPort: 443, PrivatePort: 443, Type: "tcp"},
 		}},
 		// The DNS ports and a Project container are not routed traffic.
@@ -380,7 +380,7 @@ func TestPortOwnersCountsAStrangerOnlyOnTheLoopback(t *testing.T) {
 // On a machine that shares, the peer relay publishes :443 on the mesh address:
 // that is not the loopback port the Checks ask about, so it is never the owner.
 func TestPortOwnersIgnoresThePeerRelay(t *testing.T) {
-	relay := container.Summary{Names: []string{"/proximo-peer-relay-1"}, Labels: map[string]string{RoleLabel: peerRelayRole}, Ports: []container.PortSummary{
+	relay := container.Summary{Names: []string{"/proximo-peer-relay-1"}, Labels: map[string]string{RoleLabel: PeerRelay.Role}, Ports: []container.PortSummary{
 		{IP: netip.MustParseAddr("100.89.88.2"), PublicPort: 443, PrivatePort: 443, Type: "tcp"},
 	}}
 	traefik := container.Summary{Names: []string{"/proximo-traefik-1"}, Labels: map[string]string{RoleLabel: "traefik"}, Ports: []container.PortSummary{

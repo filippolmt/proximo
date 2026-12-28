@@ -44,10 +44,9 @@ func LoopbackPorts(ctx context.Context) (map[string]PortOwner, error) {
 	return portOwners(res.Items), nil
 }
 
-// PeerPublished reports whether the peer service with this role is running and
-// publishes port on address. LoopbackPorts cannot say: it leaves the mesh
-// address out.
-func PeerPublished(ctx context.Context, role, address string, port int, proto string) (bool, error) {
+// PeerPublished reports whether svc is running and publishes its port on
+// address. LoopbackPorts cannot say: it leaves the mesh address out.
+func PeerPublished(ctx context.Context, svc PeerService, address string) (bool, error) {
 	cli, err := newClient()
 	if err != nil {
 		return false, err
@@ -58,15 +57,15 @@ func PeerPublished(ctx context.Context, role, address string, port int, proto st
 	if err != nil {
 		return false, err
 	}
-	return peerPublished(res.Items, role, address, port, proto), nil
+	return peerPublished(res.Items, svc, address), nil
 }
 
-func peerPublished(cs []container.Summary, role, address string, port int, proto string) bool {
+func peerPublished(cs []container.Summary, svc PeerService, address string) bool {
 	return slices.ContainsFunc(cs, func(c container.Summary) bool {
 		// The list also holds paused and restarting containers.
-		return c.Labels[RoleLabel] == role && c.State == container.StateRunning &&
+		return c.Labels[RoleLabel] == svc.Role && c.State == container.StateRunning &&
 			slices.ContainsFunc(c.Ports, func(p container.PortSummary) bool {
-				return p.IP.String() == address && int(p.PublicPort) == port && p.Type == proto
+				return p.IP.String() == address && int(p.PublicPort) == svc.Port && p.Type == svc.Proto
 			})
 	})
 }

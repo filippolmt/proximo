@@ -112,8 +112,8 @@ type Env struct {
 	// timeout means this machine reaches the address.
 	DialUnheld func(ctx context.Context, address string) error
 	// PeerPublished reports whether Docker has a peer service running and
-	// published on address at port.
-	PeerPublished func(ctx context.Context, role, address string, port int, proto string) (bool, error)
+	// published on address.
+	PeerPublished func(ctx context.Context, svc docker.PeerService, address string) (bool, error)
 	// TLSHandshake completes a TLS handshake with addr for serverName, without
 	// judging the certificate: it proves something answered TLS there.
 	TLSHandshake func(ctx context.Context, addr, serverName string) error
