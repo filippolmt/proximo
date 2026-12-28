@@ -53,6 +53,7 @@ type fakeMachine struct {
 	containers []container.Summary
 	wrote      map[string][]wroteLine // container name -> its output, oldest first
 	hop        []inspect.Exchange
+	hopStarted time.Time
 	incidents  []docker.Incident
 	// watcherDown refuses the connection to the Incident store.
 	watcherDown    bool
@@ -206,6 +207,8 @@ func (m *fakeMachine) RoundTrip(r *http.Request) (*http.Response, error) {
 	switch r.URL.Port() + r.URL.Path {
 	case fmt.Sprintf("%d/exchanges", config.InspectAPIPort):
 		_ = json.NewEncoder(rec).Encode(m.hop)
+	case fmt.Sprintf("%d/info", config.InspectAPIPort):
+		_ = json.NewEncoder(rec).Encode(map[string]time.Time{"started": m.hopStarted})
 	case fmt.Sprintf("%d/incidents", config.WatcherAPIPort):
 		if m.watcherDown {
 			return nil, errors.New("connection refused")
@@ -278,9 +281,8 @@ func busyMachine() *fakeMachine {
 	return m
 }
 
-// ages is the part of a Reading, and of the watcher's restart, that moves with
-// the wall clock.
-var ages = regexp.MustCompile(`(running for|last wrote|watcher restarted) [0-9hms]+`)
+// ages is the part of a Reading, and of a restart, that moves with the wall clock.
+var ages = regexp.MustCompile(`(running for|last wrote|watcher restarted|hop restarted) [0-9hms]+`)
 
 // The whole output of `proximo errors`, text and JSON, byte for byte: it is a
 // contract agents parse, so whatever builds the listing must not move it.
@@ -310,6 +312,10 @@ func TestErrorsOutput(t *testing.T) {
 		{name: "access-log-unreadable", on: func(m *fakeMachine) { m.logsErr["proximo-traefik-1"] = true }},
 		{name: "stack-down", on: func(m *fakeMachine) { m.containers, m.watcherDown = m.containers[2:], true }},
 		{name: "empty", on: quiet},
+		{name: "empty-hop-restarted", on: func(m *fakeMachine) {
+			quiet(m)
+			m.hopStarted = time.Now().Add(-time.Minute)
+		}},
 		{name: "empty-all", args: []string{"--all"}, on: quiet},
 		{name: "empty-service", args: []string{"--service", "worker"}, on: quiet},
 		// Every note a listing can carry, in its order. Two cases, because a

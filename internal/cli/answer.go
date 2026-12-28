@@ -12,10 +12,10 @@ import (
 	"github.com/filippolmt/proximo/internal/transcript"
 )
 
-// How `proximo errors` and its `transcript` build what they answer: which Exchanges, Incidents,
-// Transcripts and Readings a question selects, and what proximo owes beside
-// them. The command reads flags and prints; every rule joining the sources is
-// here, where a test reaches it without Docker.
+// How `proximo errors` and its `transcript` build what they answer: which
+// Exchanges, Incidents, Transcripts and Readings a question selects, and what
+// proximo owes beside them. The commands read flags and print; the sources are
+// joined here, where a test reaches it without Docker.
 
 // question is what `proximo errors` was asked.
 type question struct {
