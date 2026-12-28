@@ -1,0 +1,2 @@
+$ proximo errors transcript --since 2026-08-31T13:50:00Z a04caa21a8a65ff7
+error: reading Traefik's log: Error response from daemon: {"message":"configured logging driver does not support reading"}

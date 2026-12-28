@@ -61,22 +61,26 @@ func TestPeerExclusionNote(t *testing.T) {
 		{Host: "api.studio-01.mesh.internal", At: now, Status: 500},
 		{Host: "api.studio-01.mesh.internal", At: now, Status: 502},
 	}
-	note := peerExclusionNote(window, "api.test", "test", errorsPeer, now.Add(-time.Hour), false, func([]inspect.Exchange) []string { return []string{"shop/api"} })
+	ask := func(host string) question { return question{host: host, since: now.Add(-time.Hour)} }
+	servedBy := func(services ...docker.Service) func([]inspect.Exchange) []docker.Service {
+		return func([]inspect.Exchange) []docker.Service { return services }
+	}
+	note := peerExclusionNote(window, ask("api.test"), "test", errorsPeer, servedBy("shop/api"))
 	if !strings.Contains(note, "2 Exchange") || !strings.Contains(note, "api.studio-01.mesh.internal") || !strings.Contains(note, "--service shop/api") {
 		t.Errorf("note = %q", note)
 	}
-	if n := peerExclusionNote(window, "API.test", "test", errorsPeer, now.Add(-time.Hour), false, func([]inspect.Exchange) []string { return []string{"shop/api"} }); n != note {
+	if n := peerExclusionNote(window, ask("API.test"), "test", errorsPeer, servedBy("shop/api")); n != note {
 		t.Errorf("a host typed in another case: %q, want %q", n, note)
 	}
 	// Several services: every candidate, none chosen.
-	both := peerExclusionNote(window, "api.test", "test", errorsPeer, now.Add(-time.Hour), false, func([]inspect.Exchange) []string { return []string{"blog/api", "shop/api"} })
+	both := peerExclusionNote(window, ask("api.test"), "test", errorsPeer, servedBy("blog/api", "shop/api"))
 	if !strings.Contains(both, "--service blog/api` or `proximo errors --service shop/api") {
 		t.Errorf("note = %q", both)
 	}
-	if n := peerExclusionNote(window[:1], "api.test", "test", errorsPeer, now.Add(-time.Hour), false, func([]inspect.Exchange) []string { return []string{"shop/api"} }); n != "" {
+	if n := peerExclusionNote(window[:1], ask("api.test"), "test", errorsPeer, servedBy("shop/api")); n != "" {
 		t.Errorf("a note with no peer Exchange: %q", n)
 	}
-	if n := peerExclusionNote(window, "api.test", "test", docker.PeerNames{}, now.Add(-time.Hour), false, func([]inspect.Exchange) []string { return nil }); n != "" {
+	if n := peerExclusionNote(window, ask("api.test"), "test", docker.PeerNames{}, servedBy()); n != "" {
 		t.Errorf("a note on an unconfigured machine: %q", n)
 	}
 }

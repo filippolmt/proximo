@@ -1,0 +1,137 @@
+$ proximo errors --since 2026-08-31T13:50:00Z
+⚠ This stack records no Incident, so nothing here can say whether a container exited, restarted or was OOM-killed — version skew, not an absence of Incidents. Run `proximo update` (`proximo doctor` reports it as a failed Check too).
+14:08:00  hop1  GET /  →  200  12ms
+  ✗ TypeError: x is undefined
+      at render (app.js:3:7)
+  DOM captured — `proximo errors dom hop1`
+  transcript of blog-web-1:
+      (blog-web-1 has written nothing at all since it started, so it probably logs elsewhere — to a file inside the container, or to a collector. Only what a container writes to stdout or stderr can be quoted here.)
+
+14:07:00  2b437d92db6b2793  GET /  →  404  1ms
+  (no client report — the failure is the backend's)
+  transcript:
+      (no route matched this host, so no container served it and there is nothing to quote — `proximo status` lists the hosts that are routed)
+
+14:05:00  a04caa21a8a65ff7  POST /checkout  →  500  2.0s
+  (no client report — the failure is the backend's)
+  transcript of shop-web-1:
+      GET /health
+      panic: nil cart
+      1 other request(s) overlapped this one on shop-web-1 — these lines are the window, not this request
+      whole transcript — `proximo errors transcript a04caa21a8a65ff7`
+
+14:03:00  062238d2437f839f  GET /cart  →  502  40ms  web.studio-01.mesh.internal
+  (no client report — the failure is the backend's)
+  transcript of shop-web-1:
+      upstream reset
+      whole transcript — `proximo errors transcript 062238d2437f839f`
+
+A transcript is the application's own output, quoted with no redaction: it may carry credentials or personal data. Check before pasting it anywhere.
+$ proximo errors --since 2026-08-31T13:50:00Z --json
+{
+  "exchanges": [
+    {
+      "id": "hop1",
+      "at": "2026-08-31T14:08:00Z",
+      "host": "blog.test",
+      "method": "GET",
+      "path": "/",
+      "status": 200,
+      "duration_ns": 12000000,
+      "bytes": 900,
+      "reports": [
+        {
+          "at": "2026-08-31T14:08:01Z",
+          "type": "",
+          "message": "TypeError: x is undefined",
+          "level": "",
+          "frames": [
+            {
+              "file": "app.js",
+              "line": 3,
+              "col": 7,
+              "func": "render"
+            }
+          ],
+          "breadcrumbs": [
+            {
+              "at": "0001-01-01T00:00:00Z",
+              "category": "console",
+              "level": "info",
+              "message": "HMR update"
+            }
+          ]
+        }
+      ],
+      "backend": "blog-web-1:8080",
+      "has_snapshot": true
+    },
+    {
+      "id": "2b437d92db6b2793",
+      "at": "2026-08-31T14:07:00Z",
+      "host": "nowhere.test",
+      "method": "GET",
+      "path": "/",
+      "status": 404,
+      "duration_ns": 1000000,
+      "bytes": 0,
+      "has_snapshot": false
+    },
+    {
+      "id": "a04caa21a8a65ff7",
+      "at": "2026-08-31T14:05:00Z",
+      "host": "web.test",
+      "method": "POST",
+      "path": "/checkout",
+      "status": 500,
+      "duration_ns": 2000000000,
+      "bytes": 0,
+      "backend": "shop-web-1:8080",
+      "has_snapshot": false
+    },
+    {
+      "id": "062238d2437f839f",
+      "at": "2026-08-31T14:03:00Z",
+      "host": "web.studio-01.mesh.internal",
+      "method": "GET",
+      "path": "/cart",
+      "status": 502,
+      "duration_ns": 40000000,
+      "bytes": 0,
+      "backend": "shop-web-1:8080",
+      "has_snapshot": false,
+      "peer": true
+    }
+  ],
+  "incidents": [],
+  "transcripts": {
+    "062238d2437f839f": {
+      "container": "shop-web-1",
+      "replicas": 1,
+      "head": [
+        "upstream reset"
+      ]
+    },
+    "2b437d92db6b2793": {
+      "container": "",
+      "silence": "no route matched this host, so no container served it and there is nothing to quote — `proximo status` lists the hosts that are routed"
+    },
+    "a04caa21a8a65ff7": {
+      "container": "shop-web-1",
+      "replicas": 1,
+      "head": [
+        "GET /health",
+        "panic: nil cart"
+      ],
+      "overlap": 1
+    },
+    "hop1": {
+      "container": "blog-web-1",
+      "replicas": 1,
+      "silence": "blog-web-1 has written nothing at all since it started, so it probably logs elsewhere — to a file inside the container, or to a collector. Only what a container writes to stdout or stderr can be quoted here."
+    }
+  },
+  "notes": [
+    "⚠ This stack records no Incident, so nothing here can say whether a container exited, restarted or was OOM-killed — version skew, not an absence of Incidents. Run `proximo update` (`proximo doctor` reports it as a failed Check too)."
+  ]
+}

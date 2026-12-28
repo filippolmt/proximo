@@ -1,0 +1,8 @@
+$ proximo errors transcript --since 2026-08-31T13:50:00Z i-new --service shop/web
+# 14:05:09  shop/worker  exited 137 (OOM-killed)  (container shop-worker-1)
+# window: up to this Incident, from the previous one of this service (or the container's first line)
+# transcript of shop-worker-1:
+# A transcript is the application's own output, quoted with no redaction: it may carry credentials or personal data. Check before pasting it anywhere.
+
+worker ready
+out of memory

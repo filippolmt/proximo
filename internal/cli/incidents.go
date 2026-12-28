@@ -78,11 +78,11 @@ func writeIncident(w io.Writer, inc docker.Incident, tr transcript.Transcript) {
 // answer, so the Remedy is handed over on the spot: an absent Incident and an
 // unreachable Incident store look identical, and one of them means a
 // restart-looping worker is going unreported.
-func incidentsNote(ctx context.Context, err error) string {
+func incidentsNote(ctx context.Context, s sources, err error) string {
 	if err == nil {
 		return ""
 	}
-	info, statusErr := docker.StackStatus(ctx)
+	info, statusErr := s.stack(ctx)
 	return incidentsNoteFor(statusErr == nil && !info.Running)
 }
 

@@ -1,0 +1,2 @@
+$ proximo errors transcript --since 2026-08-31T13:50:00Z nope
+error: no Exchange nope in the window --since 2026-08-31T13:50:00Z covers, and the watcher's Incident store could not be asked (cannot reach the watcher's Incident API on 127.0.0.1:48092: Get "http://127.0.0.1:48092/incidents": connection refused) — so an Incident id cannot be found either. Run `proximo doctor`

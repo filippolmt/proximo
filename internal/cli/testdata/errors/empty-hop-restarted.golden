@@ -1,0 +1,13 @@
+$ proximo errors --since 2026-08-31T13:50:00Z
+No Exchanges. The inspection hop restarted <age> ago, and the Client reports it held were in memory only.
+Reload the page and reproduce the problem — anything the browser reported before the restart is gone.
+$ proximo errors --since 2026-08-31T13:50:00Z --json
+{
+  "exchanges": [],
+  "incidents": [],
+  "transcripts": {},
+  "notes": [
+    "No Exchanges. The inspection hop restarted <age> ago, and the Client reports it held were in memory only.",
+    "Reload the page and reproduce the problem — anything the browser reported before the restart is gone."
+  ]
+}

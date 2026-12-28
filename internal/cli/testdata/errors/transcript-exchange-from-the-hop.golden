@@ -1,0 +1,6 @@
+$ proximo errors transcript --since 2026-08-31T13:50:00Z hop1
+# 14:08:00  GET /  →  200  12ms  (blog.test)
+# transcript of blog-web-1:
+# A transcript is the application's own output, quoted with no redaction: it may carry credentials or personal data. Check before pasting it anywhere.
+
+(blog-web-1 has written nothing at all since it started, so it probably logs elsewhere — to a file inside the container, or to a collector. Only what a container writes to stdout or stderr can be quoted here.)

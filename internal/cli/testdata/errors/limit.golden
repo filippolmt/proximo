@@ -1,0 +1,83 @@
+$ proximo errors --since 2026-08-31T13:50:00Z --limit 1
+14:08:00  hop1  GET /  →  200  12ms
+  ✗ TypeError: x is undefined
+      at render (app.js:3:7)
+  DOM captured — `proximo errors dom hop1`
+  transcript of blog-web-1:
+      (blog-web-1 has written nothing at all since it started, so it probably logs elsewhere — to a file inside the container, or to a collector. Only what a container writes to stdout or stderr can be quoted here.)
+
+14:06:00  i-web  shop/web  stopped being healthy
+  container shop-web-1
+  transcript of shop-web-1:
+      upstream reset
+      GET /health
+      panic: nil cart
+      whole transcript — `proximo errors transcript i-web`
+
+A transcript is the application's own output, quoted with no redaction: it may carry credentials or personal data. Check before pasting it anywhere.
+$ proximo errors --since 2026-08-31T13:50:00Z --limit 1 --json
+{
+  "exchanges": [
+    {
+      "id": "hop1",
+      "at": "2026-08-31T14:08:00Z",
+      "host": "blog.test",
+      "method": "GET",
+      "path": "/",
+      "status": 200,
+      "duration_ns": 12000000,
+      "bytes": 900,
+      "reports": [
+        {
+          "at": "2026-08-31T14:08:01Z",
+          "type": "",
+          "message": "TypeError: x is undefined",
+          "level": "",
+          "frames": [
+            {
+              "file": "app.js",
+              "line": 3,
+              "col": 7,
+              "func": "render"
+            }
+          ],
+          "breadcrumbs": [
+            {
+              "at": "0001-01-01T00:00:00Z",
+              "category": "console",
+              "level": "info",
+              "message": "HMR update"
+            }
+          ]
+        }
+      ],
+      "backend": "blog-web-1:8080",
+      "has_snapshot": true
+    }
+  ],
+  "incidents": [
+    {
+      "id": "i-web",
+      "at": "2026-08-31T14:06:00Z",
+      "service": "shop/web",
+      "container": "shop-web-1",
+      "kind": "unhealthy"
+    }
+  ],
+  "transcripts": {
+    "hop1": {
+      "container": "blog-web-1",
+      "replicas": 1,
+      "silence": "blog-web-1 has written nothing at all since it started, so it probably logs elsewhere — to a file inside the container, or to a collector. Only what a container writes to stdout or stderr can be quoted here."
+    },
+    "i-web": {
+      "container": "shop-web-1",
+      "replicas": 1,
+      "head": [
+        "upstream reset",
+        "GET /health",
+        "panic: nil cart"
+      ]
+    }
+  }
+}
