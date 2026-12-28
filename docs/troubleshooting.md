@@ -721,9 +721,15 @@ them affecting the sharing machine's own `.test` routes:
 - the sharing machine's mesh login has lapsed — ask them to log in, retrying
   will not help;
 - the sharing machine is off, or its mesh client is down;
-- your machine is not a resolving peer, so the name does not resolve for you.
+- your machine is not a resolving peer, so the name does not resolve for you;
+- the sharing machine has no usable address, so the name resolves for nobody.
+  There, `proximo status` warns `these names do not resolve (address is not
+  configured)`, and `proximo doctor` skips `peer-dns`, `peer-relay` and `mesh`
+  instead of failing them. The cure, on that machine, is
+  `proximo config address <ip>` with its IPv4 address on the mesh, then
+  `proximo up`.
 
-On the sharing machine, `proximo doctor` reports `mesh`.
+Otherwise, on the sharing machine, `proximo doctor` reports `mesh`.
 
 ## A shared link lands on a `.test` address that does not resolve
 
@@ -804,7 +810,16 @@ handshake, so it feels like a distant server, not like localhost.
 
 ## A shared route is not served on its peer names
 
-`peer-routes` failed: a label on a shared route cannot take effect. Either a
+`peer-routes` failed, for one of two reasons.
+
+**A value is missing.** The Detail says `not served` and names what this machine
+lacks; no shared route answers on its peer names until `team-root` and an
+intermediate for this machine's label and suffix are there. The Remedy is the
+command for the first missing value: run it, then `proximo doctor` again for the
+next. For the intermediate it is `proximo config csr`, the first step of the
+ceremony ([enrolling a sharing machine](sharing-setup.md#enrolling-a-sharing-machine)).
+
+**A label on a shared route cannot take effect.** Either a
 declared host is outside the TLD, so it has no peer names, or the route is a TCP
 route, which is never shared. `docker inspect <container>` shows the labels; drop
 `proximo.share` or the TCP label, or move the host under the TLD.

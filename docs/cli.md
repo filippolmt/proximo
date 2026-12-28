@@ -365,11 +365,15 @@ web            https://app.test  + app.shop.test            ⚠ proximo.share is
   `machine`, `peer-suffix`, `address`, `team-root`, `intermediate` — the words of
   the `config` subcommands, so `proximo config <word>` is findable directly.
   Joined with commas and a final "and": `(machine, address and intermediate are
-  not configured)`; one alone reads `(machine is not configured)`. The `⚠` shows
-  whenever any of the five is missing, including `address` alone, where the peer
-  route is emitted but its names do not resolve. It is a fact, not a Remedy: the
-  cell prints no command. An **expired** intermediate is not a missing value —
+  not configured)`; one alone reads `(machine is not configured)`. It is a fact,
+  not a Remedy: the cell prints no command.
+  [`peer-routes`](#the-peer-checks) has it once `machine` and `peer-suffix` are
+  set; while either is missing that Check is Skipped, with no Remedy. An **expired** intermediate is not a missing value —
   the cell is unaffected and `doctor` reports it. `mesh-remedy` is never a cause.
+- **Shared and served, `address` missing**: the peer names, then
+  `⚠ these names do not resolve (address is not configured)`. Traefik answers on
+  them, and nothing tells a colleague's machine where they are. An `address` in
+  `config.json` that is not IPv4 counts as missing.
 - **Shared, served, mesh down**: indistinguishable from served. proximo cannot
   observe the mesh and does not imply reachability it never measured.
 - **Not shared**: an empty cell.
@@ -424,7 +428,7 @@ so such a tool reads the names here rather than from labels.
 - `peer` holds the [peer names](sharing.md) only when the route is served on
   them, kept apart from the `.test` hosts so a tool pins only the names it means
   to. They are present even before `address` is set — Traefik answers on them —
-  though the `PEER` column then warns, because they resolve nowhere yet.
+  though the `PEER` column then adds a warning, because they resolve nowhere yet.
 - **The contract**: a field is omitted when it has no value, except
   `collision.served_by`, always present in a `collision`; fields are only ever
   added, never renamed or removed. Exit codes and stderr are the table's, and on
@@ -533,16 +537,21 @@ configured a peer value ([constraint 9](sharing.md#constraints)).
 | Check | Statement | `Needs` | Skipped when | Remedy |
 | --- | --- | --- | --- | --- |
 | `peer-intermediate` | The machine's intermediate is valid for at least 30 more days | — | no intermediate installed, or `machine` or `peer-suffix` unset | `proximo config csr` |
-| `peer-routes` | Every shared route is served on its peer names | `stack` | `machine` or `peer-suffix` unset | `docker inspect <container>` |
-| `peer-dns` | The proximo DNS server answers the Peer suffix | `stack` | `machine`, `peer-suffix` or `address` unset | `proximo up` |
-| `peer-relay` | Traefik answers TLS on the mesh address, through the peer relay | `stack` | `machine`, `peer-suffix` or `address` unset | `proximo up` |
+| `peer-routes` | Every shared route is served on its peer names | `stack` | `machine` or `peer-suffix` unset | the `proximo config` command for the first missing value, else `docker inspect <container>` |
+| `peer-dns` | The proximo DNS server answers the Peer suffix | `stack` | `machine` or `peer-suffix` unset, or `address` unset or not IPv4 | `proximo up` |
+| `peer-relay` | Traefik answers TLS on the mesh address, through the peer relay | `stack` | `machine` or `peer-suffix` unset, or `address` unset or not IPv4 | `proximo up` |
 | `mesh` | This machine's peer names resolve through the system resolver | `peer-dns` | only by inheritance from `peer-dns` | the configured `mesh-remedy`, else `scutil --dns` (macOS) / `resolvectl status` (Linux) |
 
 - **`peer-intermediate`** Fails under 30 days and when expired, so `doctor` exits
   non-zero a month ahead. Without it, proximo would go on issuing valid leaves
   under an expired intermediate and only a colleague's browser would see it.
-- **`peer-routes`** reads labels and is true or false with the mesh down. It
-  fails on the two label mistakes that survive the `status` row and have a cure:
+- **`peer-routes`** reads labels and the configuration, and is true or false with
+  the mesh down. It fails when a route is shared and `team-root` or `intermediate`
+  is missing, so nothing serves it: the Detail names every missing value and the
+  Remedy is the command for the first, in the order of
+  [the `PEER` column](#the-peer-column) — `proximo config csr` for the
+  intermediate. `address` missing alone does not fail it: the route is served.
+  It also fails on the two label mistakes that survive the `status` row and have a cure:
   a declared host outside the TLD, and a TCP route carrying the label. `routes`
   is unchanged — "not served at all" and "served but not shared" read and cure
   differently. It passes when no route is shared.

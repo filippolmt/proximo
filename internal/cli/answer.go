@@ -116,7 +116,7 @@ func answerTo(ctx context.Context, q question, s sources) (answer, error) {
 	var peer docker.PeerNames
 	cfg, cfgErr := s.config()
 	if cfgErr == nil {
-		peer = docker.PeerNames{Machine: cfg.Machine, Suffix: cfg.PeerSuffix}
+		peer = docker.ReadSharing(cfg).Names
 	}
 	markPeer(window, peer)
 	// Grouped before the clean requests and the limit are taken out: which

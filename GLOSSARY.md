@@ -155,6 +155,17 @@ constrained to `<machine>.<suffix>`. proximo signs that machine's peer leaves
 with it.
 _Avoid_: machine CA, sub-CA
 
+**Sharing state**:
+How far one machine is configured for sharing, as one of four ordered states,
+each having everything the one before it has. **Not configured**: the Machine
+label or the Peer suffix is missing, so there are no peer names. **Names known**:
+peer names can be derived, and no route answers on them. **Served**: with the
+Team root and a matching Intermediate, shared routes answer on their peer names.
+**Resolvable**: with a usable address too, those names can resolve. It is read
+from the configuration and the installed Intermediate, so it never says that the
+mesh is up or that a colleague can connect.
+_Avoid_: enabled, disabled, sharing mode
+
 ### Diagnosis and observation
 
 **Check**:

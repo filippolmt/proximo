@@ -17,6 +17,7 @@ import (
 func sharingEnv() Env {
 	env := healthyEnv()
 	env.Peer.Machine, env.Peer.PeerSuffix, env.Peer.Address = "studio-01", "mesh.internal", "100.89.88.2"
+	env.Peer.TeamRoot = "/team-root.crt"
 	env.Intermediate = func() (*x509.Certificate, error) {
 		return &x509.Certificate{NotAfter: time.Now().AddDate(1, 0, 0), PermittedDNSDomains: []string{".studio-01.mesh.internal"}}, nil
 	}
@@ -101,6 +102,65 @@ func TestPeerRoutes(t *testing.T) {
 	r := outcomes(env)[IDPeerRoutes]
 	if r.Status != Fail || r.Remedy != "docker inspect --format '{{json .Config.Labels}}' db api" || !strings.Contains(r.Detail, "TCP") || !strings.Contains(r.Detail, "api.example.com") {
 		t.Errorf("peer-routes = %+v", r)
+	}
+}
+
+// A shared route this machine does not serve on its peer names is a failure,
+// with the command for the first missing value: a colleague would find out first.
+func TestPeerRoutesFailsWhenSharedAndNotServed(t *testing.T) {
+	none := func() (*x509.Certificate, error) { return nil, nil }
+	shared := docker.Route{Container: "web", Host: "web.test", Share: true}
+	tcp := docker.Route{Container: "db", Host: "db.test", ShareTCP: true}
+	cases := map[string]struct {
+		edit   func(*Env)
+		routes []docker.Route
+		status Status
+		remedy string
+		detail []string
+	}{
+		"team root missing": {func(e *Env) { e.Peer.TeamRoot = "" }, []docker.Route{shared},
+			Fail, "proximo config team-root <path>", []string{"1 shared route(s) not served", "team-root is not configured"}},
+		"intermediate missing": {func(e *Env) { e.Intermediate = none }, []docker.Route{shared},
+			Fail, "proximo config csr", []string{"intermediate is not configured"}},
+		"every value past the names missing": {func(e *Env) { e.Peer.Address, e.Peer.TeamRoot, e.Intermediate = "", "", none }, []docker.Route{shared},
+			Fail, "proximo config address <ip>", []string{"address, team-root and intermediate are not configured"}},
+		"a label mistake beside it": {func(e *Env) { e.Peer.TeamRoot = "" }, []docker.Route{shared, tcp},
+			Fail, "proximo config team-root <path>", []string{"team-root is not configured", "db is a TCP route"}},
+		"only the address missing": {func(e *Env) { e.Peer.Address = "" }, []docker.Route{shared},
+			Pass, "", []string{"1 shared route(s)"}},
+		"no shared route": {func(e *Env) { e.Peer.TeamRoot = "" }, nil,
+			Pass, "", []string{"no route is shared"}},
+		"unconfigured": {func(e *Env) { e.Peer.Machine = "" }, []docker.Route{shared},
+			Skip, "", nil},
+	}
+	for name, tc := range cases {
+		t.Run(name, func(t *testing.T) {
+			env := sharingEnv()
+			env.Routes = func(context.Context) ([]docker.Route, error) { return tc.routes, nil }
+			tc.edit(&env)
+			r := outcomes(env)[IDPeerRoutes]
+			if r.Status != tc.status || r.Remedy != tc.remedy {
+				t.Errorf("peer-routes = %+v, want %s with remedy %q", r, tc.status, tc.remedy)
+			}
+			for _, d := range tc.detail {
+				if !strings.Contains(r.Detail, d) {
+					t.Errorf("detail = %q, want %q in it", r.Detail, d)
+				}
+			}
+		})
+	}
+}
+
+// An address the peer services cannot answer with counts as missing: they are
+// not in the stack, so there is nothing for these Checks to ask.
+func TestPeerServiceChecksSkipAnInvalidAddress(t *testing.T) {
+	env := sharingEnv()
+	env.Peer.Address = "fd00::1"
+	got := outcomes(env)
+	for _, id := range []string{IDPeerDNS, IDPeerRelay, IDMesh} {
+		if got[id].Status != Skip {
+			t.Errorf("%s = %+v, want skip", id, got[id])
+		}
 	}
 }
 

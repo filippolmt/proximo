@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"crypto/x509"
 	"errors"
 	"io/fs"
 	"net"
@@ -60,6 +61,7 @@ func healthyEnv() Env {
 			return []skill.Copy{{Dest: skill.Dest{Dir: "/home/dev/.claude/skills/proximo"}, State: skill.Current}}, nil
 		},
 		TLSHandshake: func(context.Context, string, string) error { return nil },
+		Intermediate: func() (*x509.Certificate, error) { return nil, nil },
 	}
 }
 

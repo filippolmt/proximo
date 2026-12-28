@@ -238,6 +238,22 @@ How a route labelled `proximo.share` reaches a colleague's browser — the how-t
 [sharing.md](sharing.md), the label [routing.md](routing.md#proximoshare--share-a-route-with-colleagues).
 Every part of it is inert on a machine that has not opted in.
 
+### The sharing states
+
+One module turns the configuration and the installed intermediate into one state
+(`internal/docker/sharing.go`); every reader that needs to know whether sharing
+is on asks it, so a partly configured machine gets one answer. The states are ordered:
+
+| State | Needs, besides the state above | Who asks for it |
+| --- | --- | --- |
+| Not configured | — | the peer Checks, which are then Skipped |
+| Names known | machine label and Peer suffix | `proximo errors`, to recognise a peer name |
+| Served | team root and an intermediate for this machine's subtree | `proximo status`, the `peer-routes` Check, the watcher's peer material |
+| Resolvable | a usable (IPv4) address | `proximo status`, to warn when it is not reached |
+
+The state also lists the missing values. The peer DNS service and the peer relay
+cut across it: they need the names and a usable address, and no certificate.
+
 ### The peer DNS service
 
 *[Constraints](sharing.md#constraints) 6, 9. [ADR 0013](adr/0013-proximo-answers-the-peer-subtree.md).*
@@ -264,8 +280,8 @@ for its names; nothing else answers for it with a stale address.
   start; in a service of its own it fails alone. Every interface is not an
   option: Docker refuses a second publish of the loopback port, and it would
   expose the listener on the LAN.
-- **Present if and only if** `machine`, the Peer suffix and `address` are all
-  configured. In any other state the service is absent from the materialised
+- **Present if and only if** `machine`, the Peer suffix and a usable `address`
+  are all configured. In any other state the service is absent from the materialised
   Compose file, which is then byte-identical to that of a machine that does not
   share; configured, the service is appended after the others and is
   profile-gated, so the core `up` never waits on it. The certificates are not
@@ -372,7 +388,7 @@ With `proximo.redirect` it gets the same redirect on `web`.
 | `internal/config/` | Persisted config (TLD, the peer-sharing values and their validation), per-user paths. |
 | `internal/dns/` | The wildcard DNS server + host-resolver wiring. |
 | `internal/tls/` | Local CA, leaf issuance, system + NSS trust; the team root as a second anchor, the machine key, its CSR and its intermediate (`intermediate.go`, `peer.go`). |
-| `internal/docker/` | Embedded stack (`assets/`), `compose` driver, the watcher, the route plan it shares with `proximo status` (`plan.go`), what a container's labels declare (`labels.go`), the dynamic directory Traefik reads (`dynamic.go`), the native rules Traefik serves for a container and their blocking (`native.go`) and their validity (`rule.go`), the Incident store and its loopback read API. |
+| `internal/docker/` | Embedded stack (`assets/`), `compose` driver, the watcher, the route plan it shares with `proximo status` (`plan.go`), the [sharing states](#the-sharing-states) (`sharing.go`), what a container's labels declare (`labels.go`), the dynamic directory Traefik reads (`dynamic.go`), the native rules Traefik serves for a container and their blocking (`native.go`) and their validity (`rule.go`), the Incident store and its loopback read API. |
 | `internal/observability/` | Opt-in observability: generated hub secret + env files, Beszel hub-client bootstrap. |
 | `internal/platform/` | OS / package-manager detection, privileged host ops. |
 | `internal/checks/` | The Check registry, the Report, and the host readings behind them (`proximo doctor`, and the pre-install subset `install`/`up` gate on). |
