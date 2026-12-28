@@ -446,6 +446,14 @@ func TestConfigCSRRefusalsChangeNothing(t *testing.T) {
 				t.Fatal(err)
 			}
 		}, []string{"studio-01", "100.89.88.2"}, "Remedy: proximo config unset intermediate"},
+		{"a stale intermediate, values already set", func(t *testing.T) {
+			installIntermediate(t)
+			for _, args := range [][]string{{"machine", "studio-02"}, {"address", "100.89.88.2"}} {
+				if _, err := runConfig(t, args...); err != nil {
+					t.Fatal(err)
+				}
+			}
+		}, []string{"studio-02", "100.89.88.2"}, "Remedy: proximo config csr"},
 		{"damaged machine key", func(t *testing.T) {
 			suffixed(t)
 			dir, err := tls.Dir()

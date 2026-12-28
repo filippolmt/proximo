@@ -176,10 +176,10 @@ func All(env Env) []Check {
 				if err != nil {
 					return unreadableStack(err, "proximo up")
 				}
-				if info.Image != "" && info.Image != env.CanonicalImage {
-					return Failed("proximo up", "the stack runs %s, this CLI pins %s", info.Image, env.CanonicalImage)
+				if info.Image != "" && info.Image != env.PinnedImage {
+					return Failed("proximo up", "the stack runs %s, this CLI pins %s", info.Image, env.PinnedImage)
 				}
-				return Passed("%s", env.CanonicalImage)
+				return Passed("%s", env.PinnedImage)
 			},
 		},
 		Check{

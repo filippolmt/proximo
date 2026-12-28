@@ -24,7 +24,7 @@ func healthyEnv() Env {
 	return Env{
 		TLD:            "test",
 		CLIVersion:     "1.0.0",
-		CanonicalImage: "ghcr.io/filippolmt/proximo:v1.0.0",
+		PinnedImage:    "ghcr.io/filippolmt/proximo:v1.0.0",
 		CAPath:         "/home/dev/.proximo/tls/ca.pem",
 		ResolverPath:   "/etc/resolver/test",
 		ResolverRemedy: "resolvectl status",
@@ -521,10 +521,24 @@ func TestStackImageOverrideIsADoctorFailure(t *testing.T) {
 	}
 }
 
+// A PROXIMO_SRC checkout builds its own image, so that is the one `up` restores.
+func TestTheLocalBuildIsNotAnOverrideInACheckout(t *testing.T) {
+	for src, want := range map[string]string{"": docker.CanonicalImage(), "/checkout": "proximo:src"} {
+		t.Setenv("PROXIMO_SRC", src)
+		env, err := DefaultEnv("test")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if env.PinnedImage != want {
+			t.Errorf("PROXIMO_SRC=%q: pinned image = %q, want %q", src, env.PinnedImage, want)
+		}
+	}
+}
+
 func TestVersionSkewIsADoctorFailure(t *testing.T) {
 	env := healthyEnv()
 	env.Stack = func(context.Context) (docker.StackInfo, error) {
-		return docker.StackInfo{Running: true, Version: "0.9.0", Image: env.CanonicalImage,
+		return docker.StackInfo{Running: true, Version: "0.9.0", Image: env.PinnedImage,
 			Roles: []string{"traefik", "dns", "watcher"}}, nil
 	}
 	res := checkByID(t, All(env), IDStackVersion).Run(context.Background())
@@ -539,7 +553,7 @@ func TestStackIsReadOncePerPass(t *testing.T) {
 	calls := 0
 	env.Stack = func(context.Context) (docker.StackInfo, error) {
 		calls++
-		return docker.StackInfo{Running: true, Version: "1.0.0", Image: env.CanonicalImage,
+		return docker.StackInfo{Running: true, Version: "1.0.0", Image: env.PinnedImage,
 			Roles: []string{"traefik", "dns", "watcher"}}, nil
 	}
 	Run(context.Background(), All(env))

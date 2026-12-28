@@ -125,7 +125,7 @@ status: build
 
 ## doctor: report every check on this host, with a remedy per failure
 doctor: build
-	$(BIN) doctor
+	PROXIMO_SRC="$(SRC)" $(BIN) doctor
 
 ## errors: show Exchanges from inspected routes (ARGS="--host web.test --json")
 errors: build

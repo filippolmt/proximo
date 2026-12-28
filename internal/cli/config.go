@@ -256,13 +256,19 @@ func runConfigCSRSet(cmd *cobra.Command, label, ip string) error {
 	if err := requirePeerValues(cfg, "peer-suffix"); err != nil {
 		return err
 	}
+	// With these values already set, doctor's Remedy for the same intermediate
+	// is all that is left to do.
+	remedy := "proximo config unset intermediate"
+	if cfg.Machine == machine && cfg.Address == address {
+		remedy = "proximo config csr"
+	}
 	installed, err := tls.Intermediate()
 	if err != nil {
-		return fmt.Errorf("the installed intermediate could not be read: %w\n    Remedy: proximo config unset intermediate", err)
+		return fmt.Errorf("the installed intermediate could not be read: %w\n    Remedy: %s", err, remedy)
 	}
 	if want := tls.MachineSubtree(machine, cfg.PeerSuffix); installed != nil && tls.IntermediateSubtree(installed) != want {
-		return fmt.Errorf("the installed intermediate is constrained to %s, not %s\n    Remedy: proximo config unset intermediate",
-			strings.Join(installed.PermittedDNSDomains, ", "), want)
+		return fmt.Errorf("the installed intermediate is constrained to %s, not %s\n    Remedy: %s",
+			strings.Join(installed.PermittedDNSDomains, ", "), want, remedy)
 	}
 	// Before the save: a damaged machine key fails here.
 	csr, err := tls.MachineCSR(machine, cfg.PeerSuffix)

@@ -1048,8 +1048,9 @@ CSR. It takes both arguments or neither.
 - **Everything is judged before anything is saved**: a refusal leaves `config.json`
   as it was and creates no machine key.
 - **Refused with a Remedy** when the Peer suffix is not set, and when an installed
-  intermediate cannot be read or is for another machine label or Peer suffix (Remedy
-  `proximo config unset intermediate`).
+  intermediate cannot be read or is for another machine label or Peer suffix: Remedy
+  `proximo config unset intermediate`, or, with both values already set,
+  `proximo config csr`, as `doctor` says.
 - **Run again with the same values**, it prints the same CSR and leaves the installed
   intermediate alone. That is also the renewal path.
 - **The address is never proposed**: proximo cannot tell the mesh address from the

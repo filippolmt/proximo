@@ -46,8 +46,9 @@ type Env struct {
 	TLD string
 	// CLIVersion is the version of this binary, compared against the stack's.
 	CLIVersion string
-	// CanonicalImage is the stack image this CLI pins itself to.
-	CanonicalImage string
+	// PinnedImage is the stack image an `up` without --image runs: the one this
+	// CLI pins, or the local build of a PROXIMO_SRC checkout.
+	PinnedImage string
 
 	// CAPath and ResolverPath are the two host artifacts that together mean
 	// "installed": the CA on disk and the file pointing the TLD at proximo.
@@ -152,7 +153,7 @@ func DefaultEnv(tld string) (Env, error) {
 		TLSHandshake:        tlsHandshake,
 		TLD:                 tld,
 		CLIVersion:          version.Version,
-		CanonicalImage:      docker.CanonicalImage(),
+		PinnedImage:         docker.ConvergeOpts{}.EffectiveImage(),
 		CAPath:              caPath,
 		ResolverPath:        resolverPath,
 		ResolverRemedy:      dns.ResolverRemedy(),
