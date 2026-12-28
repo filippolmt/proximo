@@ -217,8 +217,8 @@ It does what [`config peer-suffix`](#proximo-config-peer-suffix),
 refusals and warnings, and judges everything before it changes anything.
 
 - **The Peer suffix is read from the certificate**: the one permitted DNS subtree
-  that contains every other. **Refused with a Remedy** naming `proximo config
-  peer-suffix` when there is none. A root minted by the
+  that contains every other. **Refused with a Remedy** when there is
+  none: no suffix fits such a root, so ask a custodian for the right one. A root minted by the
   [custodian's script](sharing.md#the-team-root-and-the-intermediates) always has
   exactly one.
 - **Its SHA-256 is printed**, in the form `openssl x509 -fingerprint -sha256` uses,
@@ -1122,8 +1122,10 @@ proximo uninstall
    volume, so there is nothing to volume-remove here — the data goes with the
    home in step 5. A machine with no stack, as one that only ran
    `proximo trust <file>`, skips this and needs no Docker. When a stack is there
-   and cannot be stopped, because Docker is not running or was removed,
-   `uninstall` fails here and changes nothing.
+   and cannot be stopped, because Docker is not running, `uninstall` fails here
+   and changes nothing. When the `docker` command is gone, it warns that the
+   stack was not stopped and goes on: with an engine that still runs, remove the
+   containers, networks and images of the Compose project `proximo` yourself.
 2. Remove the host resolver config for the TLD (and reload the resolver on
    Linux).
 3. Remove CA trust from the NSS and system stores.

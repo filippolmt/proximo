@@ -79,7 +79,7 @@ func newConfigPeerSuffixCmd() *cobra.Command {
 			// The team root was judged against the old suffix. A report, not a
 			// refusal: there is no other order in which to change both.
 			if cfg.TeamRoot != "" {
-				if err := checkTeamRoot(cfg.TeamRoot, s); err != nil {
+				if _, err := checkTeamRoot(cfg.TeamRoot, s); err != nil {
 					fmt.Fprintf(cmd.OutOrStdout(), "%s%v\n    Remedy: proximo config team-root <path>\n", warnPrefix, err)
 				}
 			}
@@ -143,11 +143,11 @@ func newConfigTeamRootCmd() *cobra.Command {
 			if cfg.PeerSuffix == "" {
 				return fmt.Errorf("the peer suffix is not set, so the team root's coverage cannot be judged\n    Remedy: proximo config peer-suffix <suffix>")
 			}
-			data, err := readTeamRoot(args[0], cfg.PeerSuffix)
+			root, err := checkTeamRoot(args[0], cfg.PeerSuffix)
 			if err != nil {
 				return err
 			}
-			path, err := tls.StoreTeamRoot(data)
+			path, err := root.Store()
 			if err != nil {
 				return err
 			}
@@ -156,21 +156,28 @@ func newConfigTeamRootCmd() *cobra.Command {
 	}
 }
 
-// readTeamRoot returns the team root at path once it is judged against suffix.
-func readTeamRoot(path, suffix string) ([]byte, error) {
+func readTeamRoot(path string) (tls.TeamRoot, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return nil, err
+		return tls.TeamRoot{}, err
 	}
-	if err := tls.ValidateTeamRoot(data, suffix); err != nil {
-		return nil, fmt.Errorf("team root %s: %w", path, err)
+	root, err := tls.ParseTeamRoot(data)
+	if err != nil {
+		return tls.TeamRoot{}, fmt.Errorf("team root %s: %w", path, err)
 	}
-	return data, nil
+	return root, nil
 }
 
-func checkTeamRoot(path, suffix string) error {
-	_, err := readTeamRoot(path, suffix)
-	return err
+// checkTeamRoot returns the team root at path once it is judged against suffix.
+func checkTeamRoot(path, suffix string) (tls.TeamRoot, error) {
+	root, err := readTeamRoot(path)
+	if err != nil {
+		return tls.TeamRoot{}, err
+	}
+	if err := root.Validate(suffix); err != nil {
+		return tls.TeamRoot{}, fmt.Errorf("team root %s: %w", path, err)
+	}
+	return root, nil
 }
 
 func newConfigMeshRemedyCmd() *cobra.Command {
@@ -229,7 +236,7 @@ func newConfigIntermediateCmd() *cobra.Command {
 			}
 			// The root is judged again: the file may have changed since config
 			// team-root accepted it, and the intermediate inherits its reach.
-			if err := checkTeamRoot(cfg.TeamRoot, cfg.PeerSuffix); err != nil {
+			if _, err := checkTeamRoot(cfg.TeamRoot, cfg.PeerSuffix); err != nil {
 				return err
 			}
 			data, err := os.ReadFile(args[0])
@@ -325,19 +332,24 @@ func warnIntermediate(cmd *cobra.Command, machine, suffix string) {
 	}
 }
 
+// savePeerConfig persists cfg. A materialized stack gets the change at once: its
+// watcher re-reads the peer material every reconcile.
+func savePeerConfig(cfg config.Config) error {
+	if err := cfg.Save(); err != nil {
+		return err
+	}
+	return docker.SyncPeer(cfg)
+}
+
 // savePeerValue persists one peer value and says what it stored, followed by
-// the rule a person has to apply when there is one. A materialized stack gets
-// the change at once: its watcher re-reads the peer material every reconcile.
+// the rule a person has to apply when there is one.
 func savePeerValue(cmd *cobra.Command, name, value string, set func(*config.Config), rule string) error {
 	cfg, err := config.Load()
 	if err != nil {
 		return err
 	}
 	set(&cfg)
-	if err := cfg.Save(); err != nil {
-		return err
-	}
-	if err := docker.SyncPeer(cfg); err != nil {
+	if err := savePeerConfig(cfg); err != nil {
 		return err
 	}
 	out := cmd.OutOrStdout()

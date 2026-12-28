@@ -52,13 +52,21 @@ func teamRootPEM(t *testing.T, edit func(*x509.Certificate)) []byte {
 	return pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
 }
 
+func validateTeamRoot(pemBytes []byte, suffix string) error {
+	root, err := ParseTeamRoot(pemBytes)
+	if err != nil {
+		return err
+	}
+	return root.Validate(suffix)
+}
+
 func TestValidateTeamRootAcceptsAFullyConstrainedRoot(t *testing.T) {
-	if err := ValidateTeamRoot(teamRootPEM(t, nil), "mesh.internal"); err != nil {
+	if err := validateTeamRoot(teamRootPEM(t, nil), "mesh.internal"); err != nil {
 		t.Fatalf("refused: %v", err)
 	}
 	// DNS names compare case-insensitively.
 	mixed := teamRootPEM(t, func(c *x509.Certificate) { c.PermittedDNSDomains = []string{".Mesh.Internal"} })
-	if err := ValidateTeamRoot(mixed, "mesh.internal"); err != nil {
+	if err := validateTeamRoot(mixed, "mesh.internal"); err != nil {
 		t.Fatalf("mixed case refused: %v", err)
 	}
 }
@@ -87,13 +95,13 @@ func TestValidateTeamRootRefuses(t *testing.T) {
 	}
 	for name, tc := range cases {
 		t.Run(name, func(t *testing.T) {
-			err := ValidateTeamRoot(teamRootPEM(t, tc.edit), tc.suffix)
+			err := validateTeamRoot(teamRootPEM(t, tc.edit), tc.suffix)
 			if err == nil || !strings.Contains(err.Error(), tc.want) {
 				t.Fatalf("err = %v, want it to mention %q", err, tc.want)
 			}
 		})
 	}
-	if ValidateTeamRoot([]byte("nope"), "mesh.internal") == nil {
+	if validateTeamRoot([]byte("nope"), "mesh.internal") == nil {
 		t.Error("non-PEM accepted")
 	}
 }
@@ -102,26 +110,22 @@ func TestValidateTeamRootRefuses(t *testing.T) {
 // matches a substring: a team root whose name contains it could go with it.
 func TestValidateTeamRootRefusesTheLocalCAName(t *testing.T) {
 	root := teamRootPEM(t, func(c *x509.Certificate) { c.Subject.CommonName = "acme " + caCommonName })
-	if err := ValidateTeamRoot(root, "mesh.internal"); err == nil || !strings.Contains(err.Error(), caCommonName) {
+	if err := validateTeamRoot(root, "mesh.internal"); err == nil || !strings.Contains(err.Error(), caCommonName) {
 		t.Fatalf("err = %v, want a refusal naming %q", err, caCommonName)
 	}
 }
 
 // The team root is removed from the macOS keychain by its SHA-1, which selects
 // exactly one certificate, never by a name another anchor could share.
-func TestTeamRootFingerprintIsItsSHA1(t *testing.T) {
-	root := teamRootPEM(t, nil)
-	path := filepath.Join(t.TempDir(), "root.crt")
-	if err := os.WriteFile(path, root, 0o644); err != nil {
-		t.Fatal(err)
-	}
-	block, _ := pem.Decode(root)
-	got, err := TeamRootFingerprint(path)
+func TestTeamRootSHA1(t *testing.T) {
+	pemBytes := teamRootPEM(t, nil)
+	root, err := ParseTeamRoot(pemBytes)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if want := fmt.Sprintf("%X", sha1.Sum(block.Bytes)); got != want {
-		t.Fatalf("fingerprint = %s, want %s", got, want)
+	block, _ := pem.Decode(pemBytes)
+	if got, want := root.SHA1(), fmt.Sprintf("%X", sha1.Sum(block.Bytes)); got != want {
+		t.Fatalf("SHA1 = %s, want %s", got, want)
 	}
 }
 

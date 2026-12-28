@@ -84,8 +84,8 @@ type Config struct {
 	// TeamRoot is the absolute path of the team root certificate (PEM): the copy
 	// in the state home, or the file a version that kept no copy was given.
 	TeamRoot string `json:"team_root,omitempty"`
-	// TeamRootTrusted is the SHA-1 fingerprint of the team root last installed
-	// in the trust stores: what uninstall removes, and what a replaced root
+	// TeamRootTrusted is the SHA-1 fingerprint of the team root last sent
+	// to the trust stores, written before they change: what uninstall removes, and what a replaced root
 	// takes out first, whether or not TeamRoot still names that file.
 	TeamRootTrusted string `json:"team_root_trusted,omitempty"`
 	// MeshRemedy overrides the Remedy the mesh Check offers. Stored verbatim.

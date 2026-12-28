@@ -5,11 +5,9 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
-	"os"
 	"strings"
 
 	"github.com/filippolmt/proximo/internal/config"
-	"github.com/filippolmt/proximo/internal/docker"
 	"github.com/filippolmt/proximo/internal/platform"
 	"github.com/filippolmt/proximo/internal/tls"
 	"github.com/spf13/cobra"
@@ -92,16 +90,13 @@ func runTrustFile(cmd *cobra.Command, file string) error {
 	if strings.Contains(file, "://") {
 		return fmt.Errorf("%s is a URL, and proximo does not fetch trust anchors: download the certificate and pass its path\n    Remedy: proximo trust <file>", file)
 	}
-	data, err := os.ReadFile(file)
+	root, err := readTeamRoot(file)
 	if err != nil {
 		return err
 	}
-	subtree, err := tls.TeamRootSubtree(data)
-	if err != nil {
-		return fmt.Errorf("team root %s: %w", file, err)
-	}
+	subtree := root.Subtree()
 	if subtree == "" {
-		return fmt.Errorf("team root %s: no permitted DNS subtree contains all the others, so the peer suffix cannot be read from it\n    Remedy: proximo config peer-suffix <suffix>", file)
+		return fmt.Errorf("team root %s: no permitted DNS subtree contains all the others, so no peer suffix fits it: ask a custodian for a root with a single one\n    Remedy: proximo trust <file>", file)
 	}
 	// Peek, not Load: a refusal must not create the state home.
 	cfg, err := config.Peek()
@@ -112,12 +107,8 @@ func runTrustFile(cmd *cobra.Command, file string) error {
 	if err != nil {
 		return err
 	}
-	if err := tls.ValidateTeamRoot(data, suffix); err != nil {
+	if err := root.Validate(suffix); err != nil {
 		return fmt.Errorf("team root %s: %w", file, err)
-	}
-	fingerprint, err := tls.TeamRootSHA256(data)
-	if err != nil {
-		return err
 	}
 	caErr := checkCA()
 	if caErr != nil && !errors.Is(caErr, fs.ErrNotExist) {
@@ -126,17 +117,14 @@ func runTrustFile(cmd *cobra.Command, file string) error {
 	// Asked before the installs below, which create Chrome's store.
 	noBrowserStore := tls.NSSDatabaseMissing()
 
-	fmt.Fprintf(out, "Team root SHA-256: %s\n", fingerprint)
+	fmt.Fprintf(out, "Team root SHA-256: %s\n", root.SHA256())
 	warnIntermediate(cmd, cfg.Machine, suffix)
-	path, err := tls.StoreTeamRoot(data)
+	path, err := root.Store()
 	if err != nil {
 		return err
 	}
 	cfg.PeerSuffix, cfg.TeamRoot = suffix, path
-	if err := cfg.Save(); err != nil {
-		return err
-	}
-	if err := docker.SyncPeer(cfg); err != nil {
+	if err := savePeerConfig(cfg); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Saved peer-suffix: %s\nSaved team-root: %s\n", suffix, path)
@@ -209,34 +197,28 @@ func trustConfiguredTeamRoot(out io.Writer, r platform.Runner) error {
 	return trustTeamRoot(r, &cfg)
 }
 
-// trustTeamRoot installs the configured team root and saves its fingerprint in
-// cfg as soon as the system store changes, so a later failure never leaves an
-// anchor uninstall does not know, or names one that is gone. It judges the file
+// trustTeamRoot installs the configured team root. It saves the fingerprint in
+// cfg before the first store changes, so no failure leaves an anchor uninstall
+// does not know: removing one that never arrived is harmless. It judges the file
 // again first: it may have changed, or the Peer suffix may have, since config
 // team-root accepted it, and the store it reaches serves real browsing. A
 // different root trusted earlier is removed first.
 func trustTeamRoot(r platform.Runner, cfg *config.Config) error {
-	if err := checkTeamRoot(cfg.TeamRoot, cfg.PeerSuffix); err != nil {
-		return err
-	}
-	fp, err := tls.TeamRootFingerprint(cfg.TeamRoot)
+	root, err := checkTeamRoot(cfg.TeamRoot, cfg.PeerSuffix)
 	if err != nil {
 		return err
 	}
+	fp := root.SHA1()
 	if cfg.TeamRootTrusted != "" && cfg.TeamRootTrusted != fp {
 		if err := removeTeamRootTrust(r, cfg.TeamRootTrusted); err != nil {
 			return err
 		}
-		cfg.TeamRootTrusted = ""
-		if err := cfg.Save(); err != nil {
-			return err
-		}
-	}
-	if err := installTeamRootSystemTrust(r, cfg.TeamRoot); err != nil {
-		return err
 	}
 	cfg.TeamRootTrusted = fp
 	if err := cfg.Save(); err != nil {
+		return err
+	}
+	if err := installTeamRootSystemTrust(r, cfg.TeamRoot); err != nil {
 		return err
 	}
 	if err := installTeamRootNSSTrust(r, cfg.TeamRoot); err != nil {

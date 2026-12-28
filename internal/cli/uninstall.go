@@ -1,8 +1,10 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
+	"os/exec"
 
 	"github.com/filippolmt/proximo/internal/config"
 	"github.com/filippolmt/proximo/internal/docker"
@@ -66,7 +68,11 @@ func runUninstall(cmd *cobra.Command) error {
 // there is no named volume left to tear down here.
 func stopAndCleanStack(out io.Writer) error {
 	fmt.Fprintln(out, "==> Stopping the proximo stack")
-	if err := teardownStack(); err != nil {
+	if err := teardownStack(); errors.Is(err, exec.ErrNotFound) {
+		// Docker was removed after the stack ran, and nothing here can stop a
+		// container without it. The host changes must still be reversible.
+		fmt.Fprintf(out, "%sthe docker command is not installed, so the stack was not stopped. If its engine still runs, remove the containers, networks and images of the Compose project \"proximo\" with it.\n", warnPrefix)
+	} else if err != nil {
 		return err
 	}
 	stackDir, err := docker.StackDir()

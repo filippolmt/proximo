@@ -120,21 +120,6 @@ func RemoveTeamRootTrust(r platform.Runner, fingerprint string) error {
 	return errors.Join(removeTeamRootSystemTrust(r, fingerprint), removeNSSAnchor(r, teamRootNickname))
 }
 
-// TeamRootFingerprint is the SHA-1 of the team root's DER, the selector
-// `security delete-certificate -Z` takes: it names exactly one certificate,
-// where -c matches a substring of a common name the team chose.
-func TeamRootFingerprint(path string) (string, error) {
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return "", err
-	}
-	block, _ := pem.Decode(data)
-	if block == nil || block.Type != "CERTIFICATE" {
-		return "", errors.New("the team root is not a PEM certificate")
-	}
-	return fmt.Sprintf("%X", sha1.Sum(block.Bytes)), nil
-}
-
 // removeTeamRootSystemTrust succeeds when the team root is already gone from the
 // macOS keychain, as on Linux: a person may have deleted it by hand.
 func removeTeamRootSystemTrust(r platform.Runner, fingerprint string) error {

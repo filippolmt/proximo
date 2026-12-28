@@ -37,7 +37,7 @@ func TestNewTeamRootPassesItsOwnValidation(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := ValidateTeamRoot(root, "mesh.internal"); err != nil {
+	if err := validateTeamRoot(root, "mesh.internal"); err != nil {
 		t.Fatalf("a root the tool made is refused: %v", err)
 	}
 }

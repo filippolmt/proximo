@@ -96,11 +96,7 @@ func configureTeamRoot(t *testing.T) (config.Config, string) {
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
 	}
-	fp, err := tls.TeamRootFingerprint(cfg.TeamRoot)
-	if err != nil {
-		t.Fatal(err)
-	}
-	return cfg, fp
+	return cfg, fingerprintOf(t, cfg.TeamRoot)
 }
 
 // trust installs the team root after the local CA, and records what it
@@ -246,10 +242,7 @@ func TestTrustFileEnrolsAResolvingPeer(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	fp, err := tls.TeamRootFingerprint(file)
-	if err != nil {
-		t.Fatal(err)
-	}
+	fp := fingerprintOf(t, file)
 	if cfg.PeerSuffix != "mesh.internal" || cfg.TeamRoot == file || cfg.TeamRootTrusted != fp {
 		t.Errorf("config = %+v", cfg)
 	}
@@ -312,9 +305,9 @@ func TestTrustFileRefusals(t *testing.T) {
 		"URL":               {"https://example.com/team-root.crt", "Remedy: proximo trust <file>"},
 		"missing file":      {filepath.Join(t.TempDir(), "none.crt"), "no such file"},
 		"not a certificate": {notARoot, "not a PEM certificate"},
-		"two subtrees":      {writeTeamRoot(t, ".mesh.internal", ".example.com"), "Remedy: proximo config peer-suffix"},
+		"two subtrees":      {writeTeamRoot(t, ".mesh.internal", ".example.com"), "ask a custodian for a root with a single one\n    Remedy: proximo trust <file>"},
 		// Not beneath: the names only share their ending.
-		"lookalike subtree":  {writeTeamRoot(t, ".mesh.internal", ".xmesh.internal"), "Remedy: proximo config peer-suffix"},
+		"lookalike subtree":  {writeTeamRoot(t, ".mesh.internal", ".xmesh.internal"), "ask a custodian for a root with a single one\n    Remedy: proximo trust <file>"},
 		"single-label root":  {writeTeamRoot(t, ".internal"), "at least two DNS labels"},
 		"mDNS suffix":        {writeTeamRoot(t, ".mesh.local"), "mDNS"},
 		"suffix under .test": {writeTeamRoot(t, ".mesh.test"), "every name under .test"},
@@ -411,11 +404,11 @@ func trustedRoot(t *testing.T) string {
 
 func fingerprintOf(t *testing.T, file string) string {
 	t.Helper()
-	fp, err := tls.TeamRootFingerprint(file)
+	root, err := readTeamRoot(file)
 	if err != nil {
 		t.Fatal(err)
 	}
-	return fp
+	return root.SHA1()
 }
 
 // proximo creates Chrome's store and trusts the root there, and still warns: a
@@ -476,16 +469,21 @@ func TestTrustFileWarnsWithoutCertutilOrABrowserStore(t *testing.T) {
 	}
 }
 
-// Only a missing browser store is forgiven: a system store that refuses the root
-// is a failure, and nothing is recorded as trusted.
+// Only a missing browser store is forgiven: a system store that fails is a
+// failure. The certificate may be written by then, so uninstall must know it.
 func TestTrustFileFailsWhenTheSystemStoreDoes(t *testing.T) {
-	host := trustHost(t, false)
-	host.fail = "proximo-team-root.crt"
-	if _, err := runTrustCmd(t, writeTeamRoot(t)); err == nil || !strings.Contains(err.Error(), "refused") {
-		t.Errorf("err = %v, want the system store's failure", err)
-	}
-	if got := trustedRoot(t); got != "" {
-		t.Errorf("TeamRootTrusted = %q, want nothing recorded", got)
+	for _, step := range []string{"proximo-team-root.crt", "update-ca-certificates"} {
+		t.Run(step, func(t *testing.T) {
+			host := trustHost(t, false)
+			host.fail = step
+			file := writeTeamRoot(t)
+			if _, err := runTrustCmd(t, file); err == nil || !strings.Contains(err.Error(), "refused") {
+				t.Errorf("err = %v, want the system store's failure", err)
+			}
+			if got := trustedRoot(t); got != fingerprintOf(t, file) {
+				t.Errorf("TeamRootTrusted = %q, want the root recorded", got)
+			}
+		})
 	}
 }
 
@@ -527,11 +525,12 @@ func TestTrustForgetsTheReplacedRootWhenTheNewOneFails(t *testing.T) {
 		t.Fatal(err)
 	}
 	host.fail = "write /usr/local/share/ca-certificates/proximo-team-root.crt"
-	if _, err := runTrustCmd(t, writeTeamRoot(t)); err == nil {
+	file := writeTeamRoot(t)
+	if _, err := runTrustCmd(t, file); err == nil {
 		t.Fatal("want the install failure")
 	}
-	if got := trustedRoot(t); got != "" {
-		t.Errorf("TeamRootTrusted = %q, want the removed root forgotten", got)
+	if got := trustedRoot(t); got != fingerprintOf(t, file) {
+		t.Errorf("TeamRootTrusted = %q, want the new root in place of the removed one", got)
 	}
 }
 

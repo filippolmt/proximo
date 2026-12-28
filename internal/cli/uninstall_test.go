@@ -1,10 +1,12 @@
 package cli
 
 import (
+	"bytes"
 	"io"
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"testing"
 
 	"github.com/filippolmt/proximo/internal/config"
@@ -113,30 +115,53 @@ func TestUninstallWithoutAStack(t *testing.T) {
 	}
 }
 
+func materializeStack(t *testing.T) {
+	t.Helper()
+	stack, err := docker.StackDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(stack, "docker-compose.yml"), nil, 0o644); err != nil {
+		t.Fatal(err)
+	}
+}
+
 // A materialized stack that cannot be stopped may still be running on the state
-// home: with the daemon down or the docker command gone, uninstall changes nothing.
+// home: with the daemon down, uninstall changes nothing.
 func TestUninstallStopsWhenAStackCannotBeStopped(t *testing.T) {
-	for name, script := range map[string]string{"daemon down": "exit 1", "no docker command": ""} {
-		t.Run(name, func(t *testing.T) {
-			host, home := uninstallHost(t, script)
-			stack, err := docker.StackDir()
-			if err != nil {
-				t.Fatal(err)
-			}
-			if err := os.WriteFile(filepath.Join(stack, "docker-compose.yml"), nil, 0o644); err != nil {
-				t.Fatal(err)
-			}
-			cmd := newUninstallCmd()
-			cmd.SetOut(io.Discard)
-			if err := runUninstall(cmd); err == nil {
-				t.Error("want the failure to stop the stack")
-			}
-			if len(host.calls) != 0 {
-				t.Errorf("calls = %v, want none", host.calls)
-			}
-			if _, err := os.Stat(home); err != nil {
-				t.Errorf("the state home is gone: %v", err)
-			}
-		})
+	host, home := uninstallHost(t, "exit 1")
+	materializeStack(t)
+	cmd := newUninstallCmd()
+	cmd.SetOut(io.Discard)
+	if err := runUninstall(cmd); err == nil {
+		t.Error("want the failure to stop the stack")
+	}
+	if len(host.calls) != 0 {
+		t.Errorf("calls = %v, want none", host.calls)
+	}
+	if _, err := os.Stat(home); err != nil {
+		t.Errorf("the state home is gone: %v", err)
+	}
+}
+
+// Docker removed after the stack ran: uninstall says what it could not stop, and
+// still reverses the host.
+func TestUninstallWithDockerRemoved(t *testing.T) {
+	host, home := uninstallHost(t, "")
+	materializeStack(t)
+	var out bytes.Buffer
+	cmd := newUninstallCmd()
+	cmd.SetOut(&out)
+	if err := runUninstall(cmd); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out.String(), "the stack was not stopped") {
+		t.Errorf("output = %q, want a warning about the stack", out.String())
+	}
+	if !slices.Contains(host.calls, "remove /usr/local/share/ca-certificates/proximo-team-root.crt") {
+		t.Errorf("calls = %v, want the team root removed", host.calls)
+	}
+	if _, err := os.Stat(home); !os.IsNotExist(err) {
+		t.Errorf("the state home is still there (stat err = %v)", err)
 	}
 }

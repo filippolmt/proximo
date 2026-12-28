@@ -68,7 +68,11 @@ func run(args []string, stdout io.Writer) error {
 				return err
 			}
 		}
-		if err := tls.ValidateTeamRoot(files[0], suffix); err != nil {
+		root, err := tls.ParseTeamRoot(files[0])
+		if err == nil {
+			err = root.Validate(suffix)
+		}
+		if err != nil {
 			return fmt.Errorf("team root %s: %w", args[3], err)
 		}
 		intPEM, err := tls.SignIntermediate(files[0], files[1], files[2], machine, suffix)
