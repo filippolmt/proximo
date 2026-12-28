@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -87,7 +88,10 @@ func newErrorsCmd() *cobra.Command {
 			}
 			rows := mergeRows(a.Exchanges, a.Incidents)
 			if len(rows) == 0 {
-				writeNothingFound(out, all, host, a.service)
+				// The notes above already said why.
+				if !a.hopRestarted {
+					writeNothingFound(out, all, host, a.service)
+				}
 				writeReadings(out, a.Readings)
 				writeRefusal(out, a.Readings)
 				return nil
@@ -180,10 +184,7 @@ func inspectRouteWarnings() map[string][]string {
 	return out
 }
 
-// writeNothingFound explains an empty listing. The two reasons it can be empty
-// are opposite — nothing broke, or the buffer was just emptied — and a restart is
-// easy to cause by accident: bringing the stack up to pick up a change discards
-// every Exchange recorded before it.
+// writeNothingFound explains an empty listing the notes have not explained.
 func writeNothingFound(out io.Writer, all bool, host string, service docker.Service) {
 	if service != "" {
 		fmt.Fprintf(out, "Nothing for %s in this window: no Exchange it served, and no Incident the runtime declared about it.\n", service)
@@ -195,17 +196,26 @@ func writeNothingFound(out io.Writer, all bool, host string, service docker.Serv
 		fmt.Fprintln(out, "Widen the window with --since, or provoke a request: `curl -sS https://"+host+"/`.")
 		return
 	}
-	if uptime := hopUptime(); uptime > 0 && uptime < 10*time.Minute {
-		fmt.Fprintf(out, "No Exchanges. The inspection hop restarted %s ago, and the Client reports it held were in memory only.\n",
-			uptime.Round(time.Second))
-		fmt.Fprintln(out, "Reload the page and reproduce the problem — anything the browser reported before the restart is gone.")
-		return
-	}
 	if all {
 		fmt.Fprintln(out, "No Exchanges recorded. Provoke a request — `curl -sS https://<host>.test/` — or load a page in the browser.")
 		return
 	}
 	fmt.Fprintln(out, "Nothing went wrong in this window: no failing Exchange, and no Incident. Widen it with --since, or use --all to see the clean Exchanges too.")
+}
+
+// hopRestartNotes explain a listing that is empty because the hop just restarted.
+// That is the opposite of nothing having broken, and easy to cause by accident:
+// bringing the stack up to pick up a change discards every Client report recorded
+// before it.
+func hopRestartNotes(uptime time.Duration) []string {
+	if uptime <= 0 || uptime >= 10*time.Minute {
+		return nil
+	}
+	return []string{
+		fmt.Sprintf("No Exchanges. The inspection hop restarted %s ago, and the Client reports it held were in memory only.",
+			uptime.Round(time.Second)),
+		"Reload the page and reproduce the problem — anything the browser reported before the restart is gone.",
+	}
 }
 
 // hopUptime returns how long the hop has been running, or zero when it cannot be
@@ -575,26 +585,21 @@ func newErrorsTranscriptCmd() *cobra.Command {
 			}
 			defer closeDocker()
 
-			q := transcriptQuestion{since: cutoff, sinceFlag: since, limit: limit}
+			var found quotation
 			if len(args) > 0 {
-				q.id = args[0]
+				found, err = quoteID(cmd.Context(), args[0], cutoff, limit, stackSources(r))
 			} else {
-				q.service = serviceWant
+				found, err = quoteService(cmd.Context(), serviceWant, cutoff, limit, stackSources(r))
 			}
-			found, err := transcriptFor(cmd.Context(), q, stackSources(r))
+			var unknown unknownID
+			if errors.As(err, &unknown) {
+				return unknownIDError(unknown, since)
+			}
 			if err != nil {
 				return err
 			}
 			var b strings.Builder
-			switch {
-			case found.incident != nil:
-				writeWholeIncident(&b, *found.incident, found.transcript)
-			case found.exchange != nil:
-				writeWholeTranscript(&b, *found.exchange, found.transcript)
-			default:
-				writeWhole(&b, []string{fmt.Sprintf("%s  %s → %s  (no Incident anchors this window; --since does)",
-					found.service, cutoff.Local().Format(time.RFC3339), found.until.Local().Format("15:04:05"))}, found.transcript)
-			}
+			writeWhole(&b, found.window.heading(), found.transcript)
 			return writeTranscriptOut(cmd, out, b.String())
 		},
 	}
@@ -618,8 +623,18 @@ func writeTranscriptOut(cmd *cobra.Command, path, body string) error {
 
 // writePrivate writes body to path, readable by its owner only. os.WriteFile
 // applies its mode to a new file alone, so one already there is restricted
-// before anything is written to it. A device such as /dev/stdout is left as it is.
+// before anything is written to it. A path that is where this process already
+// writes, such as /dev/stdout, is written like any output: what the shell opened
+// there keeps its mode and what it holds.
 func writePrivate(path string, body []byte) error {
+	if at, err := os.Stat(path); err == nil {
+		for _, std := range []*os.File{os.Stdout, os.Stderr} {
+			if open, err := std.Stat(); err == nil && os.SameFile(at, open) {
+				_, err := std.Write(body)
+				return err
+			}
+		}
+	}
 	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o600)
 	if err != nil {
 		return err
@@ -643,22 +658,36 @@ func writePrivate(path string, body []byte) error {
 	return f.Close()
 }
 
-// writeWholeTranscript renders one Transcript on its own, with the Exchange that
-// scoped it named above it so the quote is never read out of context.
-func writeWholeTranscript(w io.Writer, e inspect.Exchange, tr transcript.Transcript) {
-	writeWhole(w, []string{fmt.Sprintf("%s  %s %s  →  %s  %s  (%s)",
-		e.At.Local().Format("15:04:05"), e.Method, e.Path, formatStatus(e.Status), formatDuration(e.Duration), e.Host)}, tr)
+// unknownIDError names the window that was searched, as typed. Which of the two
+// sources came up empty matters: an unreachable Incident store is why an Incident
+// id would not be found, and it is not the developer's window that is wrong.
+func unknownIDError(e unknownID, since string) error {
+	if e.storeErr != nil {
+		return fmt.Errorf("no Exchange %s in the window --since %s covers, and the watcher's Incident store could not be asked (%w) — so an Incident id cannot be found either. Run `proximo doctor`",
+			e.id, since, e.storeErr)
+	}
+	return fmt.Errorf("no Exchange %s in the window --since %s covers, and no Incident %s the watcher still holds — widen the window, or list them again with `proximo errors` (identities are derived, so they are stable across invocations)",
+		e.id, since, e.id)
 }
 
-// writeWholeIncident is writeWholeTranscript for a window an Incident fixed. The
-// heading says what the runtime declared and where the window's left edge came
-// from: a Transcript read out of context is one whose window nobody can check.
-func writeWholeIncident(w io.Writer, inc docker.Incident, tr transcript.Transcript) {
-	writeWhole(w, []string{
+func (e exchangeWindow) heading() []string {
+	return []string{fmt.Sprintf("%s  %s %s  →  %s  %s  (%s)",
+		e.At.Local().Format("15:04:05"), e.Method, e.Path, formatStatus(e.Status), formatDuration(e.Duration), e.Host)}
+}
+
+// The heading says what the runtime declared and where the window's left edge
+// came from: a window nobody can check is one nobody can trust.
+func (inc incidentWindow) heading() []string {
+	return []string{
 		fmt.Sprintf("%s  %s  %s  (container %s)",
 			inc.At.Local().Format("15:04:05"), inc.Service, inc.Describe(), inc.Container),
 		"window: up to this Incident, from the previous one of this service (or the container's first line)",
-	}, tr)
+	}
+}
+
+func (p plainWindow) heading() []string {
+	return []string{fmt.Sprintf("%s  %s → %s  (no Incident anchors this window; --since does)",
+		p.service, p.since.Local().Format(time.RFC3339), p.until.Local().Format("15:04:05"))}
 }
 
 // writeWhole renders one Transcript on its own, under the headings that say what
@@ -696,25 +725,25 @@ func markPeer(exchanges []inspect.Exchange, p docker.PeerNames) {
 // them: --service, which unions local and peer Exchanges because it selects by
 // backend. --host itself stays an exact match. When several services served
 // them, every candidate is named rather than one chosen.
-func peerExclusionNote(window []inspect.Exchange, host, tld string, p docker.PeerNames, cutoff time.Time, all bool, servicesOf func([]inspect.Exchange) []string) string {
+func peerExclusionNote(window []inspect.Exchange, q question, tld string, p docker.PeerNames, servicesOf func([]inspect.Exchange) []docker.Service) string {
 	if !p.Configured() {
 		return ""
 	}
-	peerHost, ok := p.Name(host, tld)
+	peerHost, ok := p.Name(q.host, tld)
 	if !ok {
 		return ""
 	}
-	excluded := inspect.Select(window, peerHost, cutoff, 0, !all)
+	excluded := inspect.Select(window, peerHost, q.since, 0, !q.all)
 	if len(excluded) == 0 {
 		return ""
 	}
 	services := servicesOf(excluded)
 	if len(services) == 0 {
-		services = []string{"<service>"}
+		services = []docker.Service{"<service>"}
 	}
 	cmds := make([]string, len(services))
 	for i, s := range services {
-		cmds[i] = "`proximo errors --service " + s + "`"
+		cmds[i] = "`proximo errors --service " + string(s) + "`"
 	}
 	return fmt.Sprintf("%d Exchange(s) arrived on %s, its peer name, and are not listed: --host is an exact match. %s, without --host, includes them.",
 		len(excluded), peerHost, strings.Join(cmds, " or "))

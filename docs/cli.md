@@ -645,7 +645,9 @@ and the watcher, for Incidents — so either can fail on its own. When the Incid
 store cannot be asked, the listing says so and hands over the Remedy on the spot
 (`proximo update`) rather than looking like a quiet machine: an absent Incident
 and an unreachable Incident store are indistinguishable from the output, and one
-of them means a restart-looping worker is going unreported.
+of them means a restart-looping worker is going unreported. A hop that restarted
+in the last ten minutes lost the Client reports it held, so an empty listing says
+that too. With `--json` these explanations are in `notes`.
 
 `proximo status` lists which routes are under Inspection, and anything proximo had
 to relax on them to get there — that belongs with the route, which is why it is
@@ -707,7 +709,7 @@ proximo errors transcript 1f0c9a2b3d4e5f60 -o /tmp/web-1.transcript.txt
 | `--service` | — | Quote this service's plain `--since` window, when no id is given. Same resolution as `proximo errors --service`. |
 | `--since` | `15m` | The window the Exchange or Incident is looked for in, same forms as `proximo errors --since`. With `--service` and no id, it *is* the window. |
 | `--limit` | `1048576` | Cap the transcript at this many bytes. An elision is always declared. |
-| `-o`, `--out` | stdout | Write to this path instead. The file is made readable by its owner only, even when it already exists. |
+| `-o`, `--out` | stdout | Write to this path instead. [Readable by its owner only](#a-file-written-by---out). |
 
 Identities are derived rather than minted — an Exchange from host, instant and
 backend; an Incident from service, instant and kind — so the same thing has the
@@ -732,6 +734,16 @@ proximo errors dom 9f3a21ab -o /tmp/broken.html
 
 A missing snapshot means either the Exchange was evicted, or no client report on
 that page carried one.
+
+#### A file written by `--out`
+
+A Transcript or a DOM may carry credentials or personal data, so the file
+`errors transcript --out` and `errors dom --out` write is readable by its owner
+only (`0600`), and a file already at that path is restricted before it is
+overwritten. A symlink is followed, and its target is what gets restricted. When
+the mode cannot be changed — the file belongs to another user — the command fails
+and leaves the file as it was. `--out /dev/stdout` writes to wherever the shell
+sent the output, and changes no mode.
 
 ## proximo config tld
 

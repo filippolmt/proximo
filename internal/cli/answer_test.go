@@ -16,8 +16,7 @@ import (
 	"github.com/moby/moby/client"
 )
 
-// sources is the machine as answerTo reads it. The Incident store honours the
-// window it is asked for, as the watcher's does.
+// sources is the machine as answerTo reads it.
 func (m *fakeMachine) sources(t *testing.T) sources {
 	t.Helper()
 	srv := httptest.NewServer(m)
@@ -34,18 +33,11 @@ func (m *fakeMachine) sources(t *testing.T) sources {
 	return sources{
 		containers: r,
 		hop:        func(time.Time) []inspect.Exchange { return m.hop },
-		incidents: func(_ context.Context, since time.Duration) (docker.IncidentListing, error) {
+		incidents: func(context.Context) (docker.IncidentListing, error) {
 			if m.watcherDown {
 				return docker.IncidentListing{}, errors.New("connection refused")
 			}
-			var from time.Time
-			if since > 0 {
-				from = time.Now().Add(-since)
-			}
-			return docker.IncidentListing{
-				Started:   m.watcherStarted,
-				Incidents: docker.SelectIncidents(m.incidents, docker.IncidentQuery{Since: from}),
-			}, nil
+			return docker.IncidentListing{Started: m.watcherStarted, Incidents: m.incidents}, nil
 		},
 		config: func() (config.Config, error) {
 			return config.Config{TLD: "test", Machine: "studio-01", PeerSuffix: "mesh.internal"}, nil
@@ -53,6 +45,12 @@ func (m *fakeMachine) sources(t *testing.T) sources {
 		contestedHost: func(context.Context, string) string { return "" },
 		accessLogged:  func(context.Context) (bool, error) { return true, nil },
 		stack:         func(context.Context) (docker.StackInfo, error) { return docker.StackInfo{Running: true}, nil },
+		hopUptime: func() time.Duration {
+			if m.hopStarted.IsZero() {
+				return 0
+			}
+			return time.Since(m.hopStarted)
+		},
 	}
 }
 
@@ -261,11 +259,35 @@ func TestAnUnreachableIncidentStoreIsANoteAndAnUnreadableAccessLogAnError(t *tes
 	}
 }
 
-// quoteFor answers q, over the window the fixtures are laid out in.
-func (m *fakeMachine) quoteFor(t *testing.T, q transcriptQuestion) (quotation, error) {
+// A restarted hop explains an empty listing to whoever reads it, --json
+// included. A listing that has something, or that asked for one host or service,
+// is not explained by it.
+func TestARestartedHopIsANoteOnAnEmptyListing(t *testing.T) {
+	m := newFakeMachine()
+	m.hopStarted = time.Now().Add(-time.Minute)
+	if a := mustAsk(t, m, question{}); !a.hopRestarted || len(a.Notes) != 2 || !strings.Contains(a.Notes[0], "hop restarted 1m") {
+		t.Errorf("Notes = %q, want the restart and what to do", a.Notes)
+	}
+	for _, q := range []question{{host: "web.test"}, {service: "worker"}} {
+		if a := mustAsk(t, m, q); a.hopRestarted || len(a.Notes) != 0 {
+			t.Errorf("%+v: Notes = %q, want none", q, a.Notes)
+		}
+	}
+	m.declared("i-worker", "14:04:02", "shop/worker", docker.IncidentExited, 1)
+	if a := mustAsk(t, m, question{}); a.hopRestarted || len(a.Notes) != 0 {
+		t.Errorf("Notes = %q beside an Incident, want none", a.Notes)
+	}
+}
+
+// quoteID and quoteService ask over the window the fixtures are laid out in.
+func (m *fakeMachine) quoteID(t *testing.T, id string) (quotation, error) {
 	t.Helper()
-	q.since, q.sinceFlag, q.limit = clock("13:50:00"), "15m", transcript.DefaultLimit
-	return transcriptFor(t.Context(), q, m.sources(t))
+	return quoteID(t.Context(), id, clock("13:50:00"), transcript.DefaultLimit, m.sources(t))
+}
+
+func (m *fakeMachine) quoteService(t *testing.T, service string) (quotation, error) {
+	t.Helper()
+	return quoteService(t.Context(), service, clock("13:50:00"), transcript.DefaultLimit, m.sources(t))
 }
 
 func TestAnExchangeIDIsQuotedWithItsOverlap(t *testing.T) {
@@ -276,12 +298,12 @@ func TestAnExchangeIDIsQuotedWithItsOverlap(t *testing.T) {
 	m.writes("shop-web-1", "14:05:02", "panic: nil cart")
 	id := mustAsk(t, m, question{}).Exchanges[0].ID
 
-	got, err := m.quoteFor(t, transcriptQuestion{id: id})
+	got, err := m.quoteID(t, id)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.exchange == nil || got.exchange.Path != "/checkout" {
-		t.Errorf("exchange = %+v, want /checkout", got.exchange)
+	if e, ok := got.window.(exchangeWindow); !ok || e.Path != "/checkout" {
+		t.Errorf("window = %+v, want /checkout's", got.window)
 	}
 	if !slices.Equal(got.transcript.Head, []string{"panic: nil cart"}) || got.transcript.Overlap != 1 {
 		t.Errorf("quoted %q with Overlap %d, want this request's window and 1", got.transcript.Head, got.transcript.Overlap)
@@ -298,12 +320,12 @@ func TestAnIncidentIDIsQuotedFromItsPredecessorWhateverSince(t *testing.T) {
 	m.declared("listed", "14:05:09", "shop/worker", docker.IncidentExited, 137)
 
 	for id, want := range map[string]string{"previous": "an earlier lifetime", "listed": "out of memory"} {
-		got, err := m.quoteFor(t, transcriptQuestion{id: id})
+		got, err := m.quoteID(t, id)
 		if err != nil {
 			t.Fatal(err)
 		}
-		if got.incident == nil || got.incident.ID != id || !slices.Equal(got.transcript.Head, []string{want}) {
-			t.Errorf("%s: incident = %+v, quoted %q, want %q", id, got.incident, got.transcript.Head, want)
+		if inc, ok := got.window.(incidentWindow); !ok || inc.ID != id || !slices.Equal(got.transcript.Head, []string{want}) {
+			t.Errorf("%s: window = %+v, quoted %q, want %q", id, got.window, got.transcript.Head, want)
 		}
 	}
 }
@@ -313,14 +335,14 @@ func TestAServiceAloneIsQuotedFromSince(t *testing.T) {
 	m.writes("shop-worker-1", "13:49:00", "before the window")
 	m.writes("shop-worker-1", "13:51:00", "in the window")
 
-	got, err := m.quoteFor(t, transcriptQuestion{service: "worker"})
+	got, err := m.quoteService(t, "worker")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got.service != "shop/worker" || !slices.Equal(got.transcript.Head, []string{"in the window"}) {
-		t.Errorf("service = %q, quoted %q, want shop/worker from --since on", got.service, got.transcript.Head)
+	if w, ok := got.window.(plainWindow); !ok || w.service != "shop/worker" || !slices.Equal(got.transcript.Head, []string{"in the window"}) {
+		t.Errorf("window = %+v, quoted %q, want shop/worker from --since on", got.window, got.transcript.Head)
 	}
-	if _, err := m.quoteFor(t, transcriptQuestion{service: "web"}); err == nil || !strings.Contains(err.Error(), "blog/web, shop/web") {
+	if _, err := m.quoteService(t, "web"); err == nil || !strings.Contains(err.Error(), "blog/web, shop/web") {
 		t.Errorf("err = %v, want both candidates named", err)
 	}
 }
@@ -335,8 +357,13 @@ func TestAnUnknownIDSaysWhichSourceCouldNotBeAsked(t *testing.T) {
 		{true, "Incident store could not be asked (connection refused)"},
 	} {
 		m.watcherDown = tc.watcherDown
-		_, err := m.quoteFor(t, transcriptQuestion{id: "nope"})
-		if err == nil || !strings.Contains(err.Error(), "no Exchange nope in the window --since 15m covers") ||
+		_, err := m.quoteID(t, "nope")
+		var unknown unknownID
+		if !errors.As(err, &unknown) {
+			t.Fatalf("err = %v, want an unknownID", err)
+		}
+		err = unknownIDError(unknown, "15m")
+		if !strings.Contains(err.Error(), "no Exchange nope in the window --since 15m covers") ||
 			!strings.Contains(err.Error(), tc.want) {
 			t.Errorf("err = %v, want %q", err, tc.want)
 		}

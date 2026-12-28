@@ -2,7 +2,7 @@ package cli
 
 import (
 	"context"
-	"fmt"
+	"maps"
 	"slices"
 	"time"
 
@@ -39,6 +39,8 @@ type answer struct {
 
 	// service is the qualified name question.service resolved to.
 	service docker.Service
+	// hopRestarted says the Notes already explain why this is empty.
+	hopRestarted bool
 }
 
 // sources is everything an answer is read from.
@@ -47,25 +49,31 @@ type sources struct {
 	// records.
 	containers *transcript.Reader
 	hop        func(since time.Time) []inspect.Exchange
-	incidents  func(ctx context.Context, since time.Duration) (docker.IncidentListing, error)
-	config     func() (config.Config, error)
+	// incidents is everything the store holds, never a window of it: what bounds
+	// an Incident's window is the previous one, often older than --since.
+	incidents func(context.Context) (docker.IncidentListing, error)
+	config    func() (config.Config, error)
 
 	// What the notes ask about the stack itself.
 	contestedHost func(ctx context.Context, host string) string
 	accessLogged  func(context.Context) (bool, error)
 	stack         func(context.Context) (docker.StackInfo, error)
+	hopUptime     func() time.Duration // zero when the hop cannot be asked
 }
 
 // stackSources are the sources of the running stack.
 func stackSources(r *transcript.Reader) sources {
 	return sources{
-		containers:    r,
-		hop:           hopExchanges,
-		incidents:     docker.IncidentsFromStack,
+		containers: r,
+		hop:        hopExchanges,
+		incidents: func(ctx context.Context) (docker.IncidentListing, error) {
+			return docker.IncidentsFromStack(ctx, 0)
+		},
 		config:        config.Peek,
 		contestedHost: contestedHostWarning,
 		accessLogged:  docker.StackRecordsAccessLog,
 		stack:         docker.StackStatus,
+		hopUptime:     hopUptime,
 	}
 }
 
@@ -92,7 +100,7 @@ func answerTo(ctx context.Context, q question, s sources) (answer, error) {
 	// Its failure is reported rather than swallowed: an absent Incident and
 	// an unreachable Incident store look the same from here, and one of
 	// them hides a restart-looping worker.
-	declared, incErr := s.incidents(ctx, 0)
+	declared, incErr := s.incidents(ctx)
 	var a answer
 	if q.service != "" {
 		if a.service, err = resolveService(q.service, s.containers.Services(), declared.Incidents); err != nil {
@@ -140,15 +148,10 @@ func answerTo(ctx context.Context, q question, s sources) (answer, error) {
 	// --json is the reader that will never run `proximo doctor` on its own.
 	a.Notes = listingNotes(ctx, s, q.host, len(a.Exchanges)+len(a.Incidents) == 0)
 	if q.host != "" {
-		serviceOf := func(ex []inspect.Exchange) []string {
-			var names []string
-			for svc := range byService(s.containers, ex) {
-				names = append(names, string(svc))
-			}
-			slices.Sort(names)
-			return names
+		servicesOf := func(ex []inspect.Exchange) []docker.Service {
+			return slices.Sorted(maps.Keys(byService(s.containers, ex)))
 		}
-		if note := peerExclusionNote(window, q.host, cfg.TLD, peer, q.since, q.all, serviceOf); note != "" {
+		if note := peerExclusionNote(window, q, cfg.TLD, peer, servicesOf); note != "" {
 			a.Notes = append(a.Notes, note)
 		}
 	}
@@ -168,6 +171,12 @@ func answerTo(ctx context.Context, q question, s sources) (answer, error) {
 			a.Notes = append(a.Notes, noReadingNote(a.service))
 		}
 	}
+	// A named host or service has its own reasons to be empty.
+	if q.host == "" && a.service == "" && len(a.Exchanges)+len(a.Incidents) == 0 {
+		notes := hopRestartNotes(s.hopUptime())
+		a.hopRestarted = len(notes) > 0
+		a.Notes = append(a.Notes, notes...)
+	}
 	return a, nil
 }
 
@@ -180,75 +189,77 @@ func exchangesSince(ctx context.Context, s sources, t time.Time) ([]inspect.Exch
 	return s.containers.Merge(logged, s.hop(t)), nil
 }
 
-// transcriptQuestion is what `proximo errors transcript` was asked: a service's
-// plain window, or an id when service is empty.
-type transcriptQuestion struct {
-	service   string // as typed: bare or qualified
-	id        string // of an Exchange or an Incident
-	since     time.Time
-	sinceFlag string // since as typed, for the error that names it
-	limit     int    // bytes
-}
-
-// quotation is one Transcript and what fixed its window: an Exchange, an
-// Incident or, with neither, the service's plain window up to until.
+// quotation is one Transcript and the window it was cut to.
 type quotation struct {
-	exchange   *inspect.Exchange
-	incident   *docker.Incident
-	service    docker.Service
-	until      time.Time
+	window     quotedWindow
 	transcript transcript.Transcript
 }
 
-// transcriptFor finds the window q names and quotes it from s. An Incident id is
-// looked for first, so quoting one needs no access log.
-func transcriptFor(ctx context.Context, q transcriptQuestion, s sources) (quotation, error) {
-	// Everything the store holds: an Incident's window is anchored to the
-	// previous one, and an id a developer pasted is worth resolving for as
-	// long as the watcher remembers it — the store's own retention is the
-	// bound, not --since, which windows the Exchange lookup below.
-	declared, incErr := s.incidents(ctx, 0)
+// quotedWindow is what fixed a Transcript's window: an Exchange, an Incident or
+// --since alone. Its heading names it above the quote, so a Transcript is never
+// read out of context.
+type quotedWindow interface{ heading() []string }
 
-	if q.service != "" {
-		svc, err := resolveService(q.service, s.containers.Services(), declared.Incidents)
-		if err != nil {
-			return quotation{}, err
-		}
-		now := time.Now()
-		return quotation{
-			service: svc, until: now,
-			transcript: s.containers.QuoteService(ctx, svc, q.since, now, q.limit),
-		}, nil
+type (
+	exchangeWindow struct{ inspect.Exchange }
+	incidentWindow struct{ docker.Incident }
+	plainWindow    struct {
+		service      docker.Service
+		since, until time.Time
 	}
+)
 
+// unknownID is an id neither source holds.
+type unknownID struct {
+	id string
+	// storeErr is why the Incident store could not be asked, if it could not.
+	storeErr error
+}
+
+func (e unknownID) Error() string { return "no Exchange and no Incident " + e.id }
+
+// quoteService quotes what a service, typed bare or qualified, wrote since t.
+// limit is in bytes.
+func quoteService(ctx context.Context, service string, t time.Time, limit int, s sources) (quotation, error) {
+	// A service that is not running is still known by its Incidents. Without the
+	// store, only the running ones resolve.
+	declared, _ := s.incidents(ctx)
+	svc, err := resolveService(service, s.containers.Services(), declared.Incidents)
+	if err != nil {
+		return quotation{}, err
+	}
+	now := time.Now()
+	return quotation{
+		window:     plainWindow{service: svc, since: t, until: now},
+		transcript: s.containers.QuoteService(ctx, svc, t, now, limit),
+	}, nil
+}
+
+// quoteID quotes the window of the Exchange or the Incident called id. An
+// Incident is looked for first, so quoting one needs no access log, and in
+// everything the store holds: t windows the Exchanges only. limit is in bytes.
+func quoteID(ctx context.Context, id string, t time.Time, limit int, s sources) (quotation, error) {
+	declared, storeErr := s.incidents(ctx)
 	for _, inc := range declared.Incidents {
-		if inc.ID == q.id {
+		if inc.ID == id {
 			return quotation{
-				incident:   &inc,
-				transcript: s.containers.QuoteIncident(ctx, inc, declared.Incidents, q.limit),
+				window:     incidentWindow{inc},
+				transcript: s.containers.QuoteIncident(ctx, inc, declared.Incidents, limit),
 			}, nil
 		}
 	}
 
-	window, err := exchangesSince(ctx, s, q.since)
+	window, err := exchangesSince(ctx, s, t)
 	if err != nil {
 		return quotation{}, err
 	}
 	for _, e := range window {
-		if e.ID == q.id {
+		if e.ID == id {
 			return quotation{
-				exchange:   &e,
-				transcript: s.containers.JoinOne(ctx, e, window, q.limit),
+				window:     exchangeWindow{e},
+				transcript: s.containers.JoinOne(ctx, e, window, limit),
 			}, nil
 		}
 	}
-	// Which of the two sources came up empty matters: an unreachable
-	// Incident store is why an Incident id would not be found here,
-	// and it is not the developer's window that is wrong.
-	if incErr != nil {
-		return quotation{}, fmt.Errorf("no Exchange %s in the window --since %s covers, and the watcher's Incident store could not be asked (%v) — so an Incident id cannot be found either. Run `proximo doctor`",
-			q.id, q.sinceFlag, incErr)
-	}
-	return quotation{}, fmt.Errorf("no Exchange %s in the window --since %s covers, and no Incident %s the watcher still holds — widen the window, or list them again with `proximo errors` (identities are derived, so they are stable across invocations)",
-		q.id, q.sinceFlag, q.id)
+	return quotation{}, unknownID{id: id, storeErr: storeErr}
 }

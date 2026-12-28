@@ -215,7 +215,20 @@ func (m *fakeMachine) RoundTrip(r *http.Request) (*http.Response, error) {
 		if m.watcherDown {
 			return nil, errors.New("connection refused")
 		}
-		_ = json.NewEncoder(rec).Encode(docker.IncidentListing{Started: m.watcherStarted, Incidents: m.incidents})
+		// Windowed as the watcher's own is, so asking for less than everything shows.
+		var from time.Time
+		if since := r.URL.Query().Get("since"); since != "" {
+			d, err := time.ParseDuration(since)
+			if err != nil {
+				return nil, err
+			}
+			if d > 0 {
+				from = time.Now().Add(-d)
+			}
+		}
+		_ = json.NewEncoder(rec).Encode(docker.IncidentListing{
+			Started: m.watcherStarted, Incidents: docker.SelectIncidents(m.incidents, docker.IncidentQuery{Since: from}),
+		})
 	default:
 		rec.WriteHeader(http.StatusNotFound)
 	}
@@ -436,6 +449,37 @@ func TestErrorsOutIsReadableOnlyByItsOwner(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+// `--out /dev/stdout >> log` names the file the shell opened: it is appended to,
+// and its mode is not proximo's to change.
+func TestErrorsOutOntoStdoutKeepsWhatTheShellOpened(t *testing.T) {
+	busyMachine().start(t)
+	path := filepath.Join(t.TempDir(), "log")
+	if err := os.WriteFile(path, []byte("kept\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	log, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer log.Close()
+	stdout := os.Stdout
+	os.Stdout = log
+	t.Cleanup(func() { os.Stdout = stdout })
+
+	var got bytes.Buffer
+	runErrors(t, &got, "transcript", "--since", errorsSince, "i-new", "--out", path)
+	body, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(string(body), "kept\n") || !strings.Contains(string(body), "out of memory") {
+		t.Errorf("log = %q, want the Transcript after what it held", body)
+	}
+	if info, err := os.Stat(path); err != nil || info.Mode().Perm() != 0o644 {
+		t.Errorf("mode = %v, %v, want 0644 kept", info.Mode().Perm(), err)
 	}
 }
 
