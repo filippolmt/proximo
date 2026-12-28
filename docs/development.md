@@ -89,7 +89,7 @@ than `PROXIMO_SRC`.
 
 Build metadata is injected via ldflags into `internal/version` (`Version`,
 `Commit`, `Date`) — for the CLI *and*, through the root `Dockerfile`, for the
-in-stack binaries. GoReleaser's `{{ .Version }}` strips the leading `v`,
+in-stack binaries. GoReleaser's `.Version` strips the leading `v`,
 so `version.Version` is a **bare semver** (`0.1.0`) while the published image
 tag keeps it — so `internal/docker/stack.go:imageRef()` re-adds it
 (`0.1.0`→`:v0.1.0`; `dev`/empty→`:main`). Keep `version.Version` usable as a
@@ -212,7 +212,7 @@ Install one by hand from the release's archive; the binary pins the
 `ci.yml` also carries a `cask` job that renders the Homebrew cask with
 `goreleaser release --snapshot --skip=publish,validate` and greps the result.
 It exists because `goreleaser check` validates the schema only: it reports a
-`.goreleaser.yaml` whose `{{staged_path}}` is unescaped as valid, and without
+`.goreleaser.yaml` whose `staged_path` template is unescaped as valid, and without
 the job the first render of the cask would be the release tag itself. Change
 the `custom_block` and read that job's assertions.
 

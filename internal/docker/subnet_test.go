@@ -90,14 +90,23 @@ func (f *failingDown) Compose(dir string, args ...string) error {
 // converge fails when Docker refuses to create the network.
 type failingUps struct {
 	recordComposer
-	n int
+	n   int
+	err error // what a failed up returns; nil means errRefusedSubnet
 }
+
+// errRefusedSubnet is what the production Composer returns when Docker refuses
+// the network: an exit status, with the reason only on Compose's stderr.
+var errRefusedSubnet = composeError{errors.New("exit status 1"),
+	"failed to create network proximo_default: Error response from daemon: invalid pool request: Pool overlaps with other one on this address space\n"}
 
 func (f *failingUps) Compose(dir string, args ...string) error {
 	_ = f.recordComposer.Compose(dir, args...)
 	if slices.Contains(args, "up") && f.n > 0 {
 		f.n--
-		return errors.New("Pool overlaps with other one on this address space")
+		if f.err != nil {
+			return f.err
+		}
+		return errRefusedSubnet
 	}
 	return nil
 }
@@ -225,7 +234,7 @@ func TestConvergeRollsBackANetworkDockerRefuses(t *testing.T) {
 	if err == nil {
 		t.Fatal("converge onto a refused subnet succeeded")
 	}
-	for _, want := range []string{"Pool overlaps", "10.9.0.0/24", "172.18.0.0/16", "Remedy: proximo config subnet <cidr>"} {
+	for _, want := range []string{"Docker refused 10.9.0.0/24", "back on 172.18.0.0/16", "Remedy: proximo config subnet <cidr>"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error does not mention %q: %v", want, err)
 		}
@@ -249,13 +258,43 @@ func TestConvergeReportsAFailedRollback(t *testing.T) {
 	if err == nil {
 		t.Fatal("converge with a failed rollback succeeded")
 	}
-	for _, want := range []string{"10.9.0.0/24", "172.18.0.0/16", "the stack is down", "Remedy: proximo config subnet <cidr>"} {
+	for _, want := range []string{"Docker refused 10.9.0.0/24", "172.18.0.0/16", "the stack is down", "Remedy: proximo config subnet <cidr>"} {
 		if !strings.Contains(err.Error(), want) {
 			t.Errorf("error does not mention %q: %v", want, err)
 		}
 	}
-	if strings.Count(err.Error(), "Pool overlaps") != 2 {
+	if strings.Count(err.Error(), "exit status 1") != 2 {
 		t.Errorf("error does not carry both failures: %v", err)
+	}
+}
+
+// A converge that fails for a reason other than the subnet is rolled back the
+// same way, but another subnet would not cure it, so none is suggested.
+func TestARollbackBlamesTheSubnetOnlyWhenDockerRefusedIt(t *testing.T) {
+	heldPort := composeError{errors.New("exit status 1"), "Bind for 127.0.0.1:443 failed: port is already allocated\n"}
+	for _, tc := range []struct {
+		name string
+		ups  int // how many ups fail
+		want string
+	}{
+		{"rolled back", 1, "the stack is back on 172.18.0.0/16"},
+		{"rollback failed too", 2, "the stack is down"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stack := stubStack(t, "172.18.0.0/16", false)
+			if _, err := materializeStack("test", "", testImage); err != nil {
+				t.Fatal(err)
+			}
+			err := convergeWith(convergeDeps{&failingUps{n: tc.ups, err: heldPort}, stack, io.Discard}, "test", ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"})
+			if !errors.Is(err, heldPort) || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("error = %v, want the converge's own and %q", err, tc.want)
+			}
+			for _, not := range []string{"config subnet", "refuse"} {
+				if strings.Contains(err.Error(), not) {
+					t.Errorf("error blames the subnet with %q: %v", not, err)
+				}
+			}
+		})
 	}
 }
 
@@ -284,7 +323,7 @@ func TestAFailedDownIsRolledBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	err := convergeWith(convergeDeps{&failingDown{}, stack, io.Discard}, "test", ConvergeOpts{Image: testImage})
-	if err == nil || !strings.Contains(err.Error(), "it is back on 172.18.0.0/16") {
+	if err == nil || !strings.Contains(err.Error(), "the stack is back on 172.18.0.0/16") {
 		t.Fatalf("converge after a failed down = %v, want it back on the old subnet", err)
 	}
 	if got := envSubnet(t); got != "172.18.0.0/16" {

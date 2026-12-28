@@ -54,10 +54,12 @@ Four things follow, and they are the substance of the decision:
   with the Remedy `proximo config subnet <cidr>`. This holds for `config subnet`
   and for the first `up` after an upgrade alike — a host that already has
   another network on `10.101.0.0/24`, for one. A down that fails half-way is
-  rolled back the same way. If the rollback fails too, the stack stays down and
-  both errors are reported. A missing stack image is not rolled back: no subnet
-  is to blame, the rollback would fail the same way, and its own Remedy is
-  `docker pull`.
+  rolled back the same way, and so is any other failure of a converge that moves
+  the network; only Docker's refusal gets the `config subnet` Remedy, which cures
+  nothing else. If the rollback fails too, the stack stays down and both errors
+  are reported. Two failures are not rolled back, because no subnet is to blame
+  and the rollback would fail the same way: a missing stack image, whose own
+  Remedy is `docker pull`, and stack files that cannot be written.
 - **The rejected pool is a static range.** `config subnet` refuses
   `172.17.0.0/16`–`172.31.0.0/16` as a literal, without asking the daemon what
   its `default-address-pools` currently are. A rejection derived from host

@@ -127,7 +127,10 @@ inspected routes the Client reports (what the browser saw) — an
 [Incident](#incidents--what-the-runtime-declared) fixes it for a container no
 request ever reaches, and `--since` fixes it when neither exists. Every route
 produces an Exchange: Traefik records an access log, so a route needs no label
-and no browser to be diagnosable.
+and no browser to be diagnosable. On an inspected route the Access record is the
+inspector's instead, because Traefik's names the inspector as the backend rather
+than the container behind it. The [architecture guide](architecture.md#the-watcher)
+draws how each one fixes a window.
 
 ```console
 $ curl -sS -o /dev/null https://web.test/checkout

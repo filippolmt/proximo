@@ -801,10 +801,10 @@ func renderRouter(rc routedContainer) []byte {
 		fmt.Fprintf(&b, "      service: %s\n", service)
 	}
 
-	// writeRouters emits the websecure router and, with proximo.redirect, its
-	// web twin. The peer router is the same pair through the peer names: same
-	// service, same middleware chain, Host never rewritten.
-	writeRouters := func(routerID, rule string) {
+	// writeWebsecureRouter emits a websecure router. The peer router is the local one
+	// through the peer names: same service, same middleware chain, Host never
+	// rewritten.
+	writeWebsecureRouter := func(routerID, rule string) {
 		fmt.Fprintf(&b, "    %s:\n", routerID)
 		b.WriteString("      entryPoints:\n        - websecure\n")
 		writeRuleAndService(rule)
@@ -815,23 +815,24 @@ func renderRouter(rc routedContainer) []byte {
 			}
 		}
 		b.WriteString("      tls: {}\n")
-		if rc.redirect {
-			// HTTP router on :80 for the same rule plus the redirectScheme
-			// middleware it references. Strip is not applied here: the redirect
-			// router 302s to https:// without forwarding to the backend.
-			fmt.Fprintf(&b, "    %s-redirect:\n", routerID)
-			b.WriteString("      entryPoints:\n        - web\n")
-			writeRuleAndService(rule)
-			b.WriteString("      middlewares:\n")
-			fmt.Fprintf(&b, "        - %s\n", redirectID)
-		}
 	}
 
 	b.WriteString("http:\n")
 	b.WriteString("  routers:\n")
-	writeRouters(id, rule)
+	writeWebsecureRouter(id, rule)
+	if rc.redirect {
+		// HTTP router on :80 for the same rule plus the redirectScheme
+		// middleware it references. Strip is not applied here: the redirect
+		// router 302s to https:// without forwarding to the backend. The peer
+		// router has none: peers reach :443 only (ADR 0014).
+		fmt.Fprintf(&b, "    %s:\n", redirectID)
+		b.WriteString("      entryPoints:\n        - web\n")
+		writeRuleAndService(rule)
+		b.WriteString("      middlewares:\n")
+		fmt.Fprintf(&b, "        - %s\n", redirectID)
+	}
 	if len(rc.peer) > 0 {
-		writeRouters(id+"-peer", hostRule(rc.peer, rc.path))
+		writeWebsecureRouter(id+"-peer", hostRule(rc.peer, rc.path))
 	}
 	// middlewares: is a sibling of routers:/services: under http:, so emitting
 	// it here (before services) is order-free. The curated, strip, and redirect
