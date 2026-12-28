@@ -110,7 +110,10 @@ func runUpdate(cmd *cobra.Command, force bool, image string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(out, "Converging stack %s -> %s...\n", docker.DisplayVersion(stack.Version), cliVer)
+	opts.Prepare = func() error {
+		_, err := fmt.Fprintf(out, "Converging stack %s -> %s...\n", docker.DisplayVersion(stack.Version), cliVer)
+		return err
+	}
 	if err := docker.Converge(out, cfg.TLD, opts); err != nil {
 		return err
 	}

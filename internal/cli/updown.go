@@ -63,16 +63,17 @@ func newUpCmd() *cobra.Command {
 func upObservability(cmd *cobra.Command, tld string, opts docker.ConvergeOpts) error {
 	out := cmd.OutOrStdout()
 
-	password, err := observability.EnsureSecret()
-	if err != nil {
-		return err
-	}
-	stackDir, err := docker.StackDir()
-	if err != nil {
-		return err
-	}
-	if err := observability.WriteHubEnv(stackDir, password); err != nil {
-		return err
+	var password string
+	opts.Prepare = func() error {
+		var err error
+		if password, err = observability.EnsureSecret(); err != nil {
+			return err
+		}
+		stackDir, err := docker.StackDir()
+		if err != nil {
+			return err
+		}
+		return observability.WriteHubEnv(stackDir, password)
 	}
 
 	email := observability.Email(tld)

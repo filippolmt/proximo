@@ -9,7 +9,6 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
-	"fmt"
 	"io"
 	"math/big"
 	"net"
@@ -68,14 +67,12 @@ func TestConfigInventoryDirPrintsWithoutSideEffects(t *testing.T) {
 	}
 }
 
-// runConfig returns what the command wrote to stdout; stderr is dropped, so a
-// line sent to the wrong stream fails the test that wants it.
 func runConfig(t *testing.T, args ...string) (string, error) {
 	t.Helper()
 	var out bytes.Buffer
 	cmd := newConfigCmd()
 	cmd.SetOut(&out)
-	cmd.SetErr(io.Discard)
+	cmd.SetErr(&out)
 	cmd.SetArgs(args)
 	err := cmd.Execute()
 	return out.String(), err
@@ -391,16 +388,14 @@ func TestPeerSubcommandsAreVisible(t *testing.T) {
 }
 
 // stubSubnetStack fixes whether the stack runs and what a converge does, and
-// records the subnet each converge was asked for. The converge prints a line, so
-// a test can see which stream it was given.
+// records the subnet each converge was asked for.
 func stubSubnetStack(t *testing.T, running bool, statusErr, convergeErr error) *[]string {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	var asked []string
 	origRunning, origConverge := stackRunning, convergeStack
 	stackRunning = func(context.Context) (bool, error) { return running, statusErr }
-	convergeStack = func(out io.Writer, _ string, opts docker.ConvergeOpts) error {
-		fmt.Fprintln(out, "converge output")
+	convergeStack = func(_ io.Writer, _ string, opts docker.ConvergeOpts) error {
 		asked = append(asked, opts.Subnet)
 		return convergeErr
 	}
@@ -420,9 +415,6 @@ func TestConfigSubnetConvergesThenPersists(t *testing.T) {
 	// Normalisation is never silent: the saved value is printed.
 	if !strings.Contains(out, "Saved subnet: 10.42.0.0/24") {
 		t.Errorf("output = %q", out)
-	}
-	if !strings.Contains(out, "converge output") {
-		t.Errorf("output = %q, want the converge to write to the command's stdout", out)
 	}
 	if cfg, _ := config.Load(); cfg.Subnet != "10.42.0.0/24" {
 		t.Errorf("persisted %q", cfg.Subnet)

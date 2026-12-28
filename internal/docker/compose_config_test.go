@@ -22,7 +22,7 @@ func TestComposeAcceptsTheMaterializedFile(t *testing.T) {
 		if sharing {
 			savePeerDNSConfig(t)
 		}
-		dir, err := Materialize("test", "", "ghcr.io/filippolmt/proximo:v0.1.0")
+		dir, err := materializeStack("test", "", "ghcr.io/filippolmt/proximo:v0.1.0")
 		if err != nil {
 			t.Fatal(err)
 		}
