@@ -89,12 +89,13 @@ Once per machine, in this order:
 2. Read the machine's mesh IP from the mesh client, then:
 
    ```sh
-   proximo config peer-suffix mesh.internal
-   proximo config machine studio-01
-   proximo config address <mesh-ip>
-   proximo config team-root ~/team-root.crt
-   proximo config csr > machine.csr
+   proximo trust ~/team-root.crt      # check the SHA-256 it prints, as a colleague does
+   proximo config csr studio-01 <mesh-ip> > machine.csr
    ```
+
+   `trust` takes the Peer suffix from the team root. `config csr` sets the machine
+   label and the address, and prints the request
+   ([`config csr`](cli.md#proximo-config-csr)).
 
 3. Send `machine.csr` to a custodian over any channel, since it is public. The
    custodian decrypts the key into a temporary directory, signs, and removes the

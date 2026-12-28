@@ -160,7 +160,7 @@ The team-side steps are in [Stopping](sharing-setup.md#stopping).
   from the permitted subtrees is unrestricted.
 - **Validity**: root 10 years, intermediate 5 — in practice one ceremony per
   machine in its life — leaf 397 days, unchanged.
-- **The ceremony.** The machine runs `proximo config csr`; the CSR reaches a
+- **The ceremony.** The machine runs `proximo config csr <label> <mesh-ip>`; the CSR reaches a
   custodian over any channel, since it is public; the custodian decrypts the root
   into a temporary directory on an ordinary laptop, signs with the script checked
   into this repository (below), and removes the plaintext; the intermediate, also public,

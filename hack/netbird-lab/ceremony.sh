@@ -21,10 +21,8 @@ cd "$lab"
 "$team_ca" root "$suffix"
 
 proximo config peer-suffix "$suffix"
-proximo config machine "$machine"
-proximo config address "$address"
 proximo config team-root "$lab/team-root.crt"
-proximo config csr > machine.csr
+proximo config csr "$machine" "$address" > machine.csr
 "$team_ca" sign "$suffix" "$machine" team-root.crt team-root.key machine.csr > intermediate.crt
 proximo config intermediate "$lab/intermediate.crt"
 rm -f team-root.key

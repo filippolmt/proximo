@@ -27,7 +27,7 @@ proximo <command> [args]
 | [`config peer-suffix <suffix>`](#proximo-config-peer-suffix) | Set the suffix every peer name lives under | no | no |
 | [`config address <ip>`](#proximo-config-address) | Set the mesh address this machine's peer names answer with | no | no |
 | [`config team-root <path>`](#proximo-config-team-root) | Point proximo at the team root certificate | no | no |
-| [`config csr`](#proximo-config-csr) | Print this machine's CSR for its intermediate | no | no |
+| [`config csr [<label> <mesh-ip>]`](#proximo-config-csr) | Print this machine's CSR for its intermediate; with both arguments, set `machine` and `address` first | no | no |
 | [`config intermediate <file>`](#proximo-config-intermediate) | Install the intermediate signed from that CSR | no | no |
 | [`config mesh-remedy <command>`](#proximo-config-mesh-remedy) | Set the Remedy the `mesh` Check offers | no | no |
 | [`config unset <value>`](#proximo-config-unset) | Return a peer-sharing value to unconfigured | no | no |
@@ -902,7 +902,9 @@ a dev container re-pinning names as projects start and stop, for one.
 
 All of the configuration below is persisted in `config.json` beside the TLD, has
 **no default**, and is set one value per subcommand, the way
-[`proximo config tld`](#proximo-config-tld) is. Partial configuration is a
+[`proximo config tld`](#proximo-config-tld) is;
+[`proximo config csr`](#proximo-config-csr) can set the machine label and the address
+together. Partial configuration is a
 legitimate state, not an error: `status` and `doctor` report what is missing.
 A value reaches the peer routes and peer certificates at once: a running stack's
 watcher picks it up at its next reconcile, with no `up`. The peer DNS service is
@@ -1022,7 +1024,8 @@ opens shared routes needs neither this nor `config peer-suffix`: `proximo trust
 ## proximo config csr
 
 ```sh
-proximo config csr > machine.csr
+proximo config csr > machine.csr                       # machine and peer-suffix already set
+proximo config csr <label> <mesh-ip> > machine.csr     # sets machine and address too
 ```
 
 Print the certificate signing request for this machine's intermediate on stdout.
@@ -1032,6 +1035,23 @@ machine has no key, so it gets a new one — the ceremony is the same as a first
 enrolment. The key never leaves the machine; the CSR is a public object, so any
 channel may carry it. See
 [the team root and the intermediates](sharing.md#the-team-root-and-the-intermediates).
+
+With a machine label and this machine's own address on the mesh, it does what
+[`config machine`](#proximo-config-machine) and
+[`config address`](#proximo-config-address) do, with their refusals, then prints the
+CSR. It takes both arguments or neither.
+
+- **Only the CSR goes to stdout.** The confirmations, the two rules and the warning
+  about an address no interface holds go to stderr.
+- **Everything is judged before anything is saved**: a refusal leaves `config.json`
+  as it was and creates no machine key.
+- **Refused with a Remedy** when the Peer suffix is not set, and when an installed
+  intermediate cannot be read or is for another machine label or Peer suffix (Remedy
+  `proximo config unset intermediate`).
+- **Run again with the same values**, it prints the same CSR and leaves the installed
+  intermediate alone. That is also the renewal path.
+- **The address is never proposed**: proximo cannot tell the mesh address from the
+  LAN address, and a wrong one would publish the peer relay on the LAN.
 
 ## proximo config intermediate
 
