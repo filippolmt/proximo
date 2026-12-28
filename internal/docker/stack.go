@@ -249,7 +249,8 @@ func copyCA(stackDir, certDir string) error {
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(dest, name), data, 0o600); err != nil {
+		// Atomic: the watcher reads both again at every reconcile.
+		if err := atomicWrite(filepath.Join(dest, name), data, 0o600); err != nil {
 			return err
 		}
 	}

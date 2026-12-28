@@ -2,6 +2,7 @@ package docker
 
 import (
 	"bytes"
+	"crypto/rand"
 	cryptotls "crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
@@ -162,7 +163,7 @@ func TestPublishDefaultIsNameless(t *testing.T) {
 		if len(c.DNSNames)+len(c.IPAddresses) != 0 {
 			t.Errorf("default certificate names %v %v", c.DNSNames, c.IPAddresses)
 		}
-		if err := c.CheckSignatureFrom(d.caCert); err != nil {
+		if err := c.CheckSignatureFrom(d.ca.cert); err != nil {
 			t.Errorf("default certificate not signed by the local CA: %v", err)
 		}
 	}
@@ -835,5 +836,116 @@ func TestAtomicWriteCleansTempOnError(t *testing.T) {
 	}
 	if leftovers, _ := filepath.Glob(filepath.Join(dir, "*.tmp-*")); len(leftovers) != 0 {
 		t.Errorf("temp file not cleaned on error: %v", leftovers)
+	}
+}
+
+// TestPublishTLSConfigChangesWithACertificate: Traefik does not watch certs/, so
+// a reissued leaf must show in the TLS config, whose paths stay the same. A
+// restart reissues nothing.
+func TestPublishTLSConfigChangesWithACertificate(t *testing.T) {
+	d := testDir(t)
+	caDir, _ := peerCA(t)
+	rc := routedContainer{name: "app", safe: "app", hosts: []string{"app.test"}, peer: []string{"app.shop.studio-01.mesh.internal"}, proximo: true}
+	d.publish(planFor(rc), loadPeerMaterial(caDir))
+	first := tlsConfig(t, d)
+
+	d = openDynamicDir(d.path, d.caCertPath, d.caKeyPath)
+	d.publish(planFor(rc), loadPeerMaterial(caDir))
+	if got := tlsConfig(t, d); got != first {
+		t.Errorf("a restart changed the TLS config:\n%s\nwas\n%s", got, first)
+	}
+
+	more := rc
+	more.hosts = []string{"app.test", "new.test"}
+	d.publish(planFor(more), loadPeerMaterial(caDir))
+	second := tlsConfig(t, d)
+	if second == first {
+		t.Error("a reissued leaf left the TLS config as it was")
+	}
+
+	caDir, _ = peerCA(t)
+	d.publish(planFor(more), loadPeerMaterial(caDir))
+	if tlsConfig(t, d) == second {
+		t.Error("a reissued peer leaf left the TLS config as it was")
+	}
+}
+
+// TestPublishRenewsBeforeExpiry: a leaf is reissued before it expires, though
+// nothing else changed.
+func TestPublishRenewsBeforeExpiry(t *testing.T) {
+	d := testDir(t)
+	app := routedContainer{name: "app", safe: "app", hosts: []string{"app.test"}, proximo: true}
+	d.publish(planFor(app), nil)
+	crt := filepath.Join(d.certs, "app.crt")
+	for left, renewed := range map[time.Duration]bool{renewBefore + time.Hour: false, renewBefore - time.Hour: true} {
+		pair, err := cryptotls.LoadX509KeyPair(crt, filepath.Join(d.certs, "app.key"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf, err := x509.ParseCertificate(pair.Certificate[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		leaf.NotAfter = time.Now().Add(left)
+		der, err := x509.CreateCertificate(rand.Reader, leaf, d.ca.cert, leaf.PublicKey, d.ca.key)
+		if err != nil {
+			t.Fatal(err)
+		}
+		aged := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: der})
+		if err := os.WriteFile(crt, aged, 0o644); err != nil {
+			t.Fatal(err)
+		}
+		d.publish(planFor(app), nil)
+		if got := !bytes.Equal(mustRead(t, crt), aged); got != renewed {
+			t.Errorf("%v before expiry: renewed = %t, want %t", left, got, renewed)
+		}
+	}
+}
+
+// TestPublishFollowsAReplacedCA: a new CA takes effect at the next publish, the
+// default certificate included, and one half replaced changes nothing.
+func TestPublishFollowsAReplacedCA(t *testing.T) {
+	d := testDir(t)
+	app := routedContainer{name: "app", safe: "app", hosts: []string{"app.test"}, proximo: true}
+	d.publish(planFor(app), nil)
+	first := tlsConfig(t, d)
+
+	other := testDir(t) // a CA of its own
+	for i, f := range [][2]string{{other.caCertPath, d.caCertPath}, {other.caKeyPath, d.caKeyPath}} {
+		if err := os.WriteFile(f[1], mustRead(t, f[0]), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		d.publish(planFor(app), nil)
+		if got := tlsConfig(t, d); (got == first) != (i == 0) {
+			t.Errorf("after %d of the CA's 2 files: TLS config changed = %t", i+1, got != first)
+		}
+	}
+	for _, f := range []string{"app.crt", defaultCertFile} {
+		block, _ := pem.Decode(mustRead(t, filepath.Join(d.certs, f)))
+		c, err := x509.ParseCertificate(block.Bytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := c.CheckSignatureFrom(other.ca.cert); err != nil {
+			t.Errorf("%s is not signed by the new CA: %v", f, err)
+		}
+	}
+}
+
+// TestPublishAfterLosingTheCA: restarted without its CA, the Watcher keeps the
+// leaves it has in service and still removes a departed route's.
+func TestPublishAfterLosingTheCA(t *testing.T) {
+	d := testDir(t)
+	app := routedContainer{name: "app", safe: "app", hosts: []string{"app.test"}, proximo: true}
+	db := routedContainer{name: "db", safe: "db", hosts: []string{"db.test"}, proximo: true}
+	d.publish(planFor(app, db), nil)
+
+	d = openDynamicDir(d.path, "", "")
+	d.publish(planFor(app), nil)
+	if got := tlsConfig(t, d); !strings.Contains(got, "- certFile: "+filepath.Join(d.certs, "app.crt")) || strings.Contains(got, "db.crt") {
+		t.Errorf("want app's leaf and not db's:\n%s", got)
+	}
+	if fileExists(filepath.Join(d.certs, "db.crt")) || fileExists(filepath.Join(d.certs, "db.key")) {
+		t.Error("the departed route's leaf is still there")
 	}
 }

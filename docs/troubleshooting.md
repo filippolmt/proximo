@@ -197,22 +197,19 @@ Certificate materialization is now atomic (write-temp-then-rename), so the proxy
 only ever sees a complete file and this error no longer appears on reissue.
 
 A certificate that does not load, such as a hand-edited file under `certs/`, is
-reissued at the next reconcile, within 30 seconds. It stays in Traefik's config
-until then, and is left out only if it cannot be reissued. If the error persists,
+reissued at the next reconcile, within 30 seconds, and Traefik loads the new one. If
+it cannot be reissued, it is left out of Traefik's config. If the error persists,
 the watcher's [log](#where-to-read-watcher-warnings) says why.
 
-With a corrupted CA nothing is reissued, and the only log line is
-`CA not available, HTTPS certs disabled`, written when the watcher starts.
-`proximo install` keeps CA files that exist, whatever they contain, so remove them
-first. Then restart the watcher, which reads the CA only at startup:
+`CA not available` or `CA not readable` in that log means the local CA is missing
+or damaged. Certificates already issued stay in service, but no new one can be:
 
 ```sh
-rm -f ~/.proximo/tls/ca.pem ~/.proximo/tls/ca-key.pem
-proximo install              # generates a new CA and trusts it
-cd ~/.proximo/stack && docker compose restart watcher
+proximo install   # replaces a damaged CA, trusts the new one, hands it to the stack
 ```
 
-Fully restart the browser afterwards, so that it reads the new CA.
+The watcher picks the new CA up at its next reconcile. Fully restart the browser
+afterwards, so that it reads the new CA.
 
 ## macOS Gatekeeper blocks the binary
 

@@ -1,6 +1,7 @@
 package docker
 
 import (
+	"bytes"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
@@ -70,7 +71,7 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // pass is one reconcile, rendered as text: the networks it joined and left, the
 // files it left in the dynamic directory, the inventory it published, and the
 // rows `proximo status` lists for the same containers. Certificates are random,
-// so one is shown as the names it covers.
+// so one is shown as the names it covers, and their digest is left out.
 func (d *fakeDaemon) pass(t *testing.T, w *Watcher, peer PeerNames) string {
 	t.Helper()
 	d.inspected, d.networks = map[string]int{}, nil
@@ -108,6 +109,9 @@ func (d *fakeDaemon) pass(t *testing.T, w *Watcher, peer PeerNames) string {
 				return err
 			}
 			raw = []byte(fmt.Sprintln("names", cert.DNSNames))
+		}
+		if bytes.HasPrefix(raw, []byte(tlsDigestPrefix)) {
+			_, raw, _ = bytes.Cut(raw, []byte("\n"))
 		}
 		name, _ := filepath.Rel(w.dynamic.path, path)
 		fmt.Fprintf(&out, "-- %s --\n%s", name, strings.ReplaceAll(string(raw), w.dynamic.path, "$DYNAMIC"))

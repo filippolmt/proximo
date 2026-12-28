@@ -122,7 +122,8 @@ labels you set** — there is no per-host DNS registration.
 warning and no public ACME round-trip.
 
 - **Local CA** (`internal/tls`) — a P-256 ECDSA CA generated on first
-  `install` (10-year validity, `IsCA`, path-len 0) and reused afterwards. Stored
+  `install` (10-year validity, `IsCA`, path-len 0) and reused afterwards, unless
+  its files are damaged: then a new one replaces it. Stored
   as `tls/ca.pem` + `tls/ca-key.pem` in your [state home](installation.md#state-home-proximo)
   (`~/.proximo`).
 - **Trust** — the CA is added to the **OS system trust store** (via built-in OS
@@ -157,10 +158,18 @@ longer served, in the order that never points Traefik at a certificate already
 removed. A file whose content did not change is not written, so Traefik does not
 reload for nothing.
 
+The files are the only record of what was issued. At each reconcile a leaf is
+reissued when it does not load, does not name exactly the route's hosts, is not
+signed by the CA in use, or expires within 30 days; a restart of the watcher
+reissues nothing. The CA is read again each time, so a new one needs no restart
+either. Traefik watches the directory but not `certs/` below it, so the TLS config
+starts with a digest of the certificates it lists: a reissued one changes the
+file, and Traefik loads it.
+
 A leaf is listed in the TLS config only when its certificate and key are both on
 disk and match. When one cannot be issued or written, the previous pair stays in
 service, or, with none, the route is served with the default certificate. If that
-one is missing too, the first usable local leaf, another route's, takes its place.
+one is missing too, the first local leaf that loads, another route's, takes its place.
 The other routes are unaffected, and the next reconcile tries again. If the TLS
 config itself cannot be written, no certificate is removed until it can.
 
@@ -181,9 +190,9 @@ Each reconcile:
 5. **Writes Traefik dynamic config** — one HTTP router + service file per
    proximo-labeled container, targeting `http://<container-name>:<port>`. Stale
    files are removed.
-6. **Issues per-container certificates** — reissuing when a container's host set
-   changes or its pair is missing or does not load, listing only usable pairs, and
-   removing certs when a container stops being routed.
+6. **Issues per-container certificates** — reissuing those no longer current,
+   listing only pairs that load, and removing certs when a container stops being
+   routed.
 
 The backend URL uses the **container name**, not its IP: once Traefik is on the
 container's network, Docker's embedded DNS resolves the name, and names survive
@@ -345,7 +354,8 @@ With `proximo.redirect` it gets the same redirect on `web`.
 - **The default certificate is nameless.** Traefik has one TLS store and one
   default certificate, served whenever no leaf matches the SNI. proximo writes a
   certificate with **no SAN at all**, signed by the local CA, as that default —
-  always, with zero routes and whether or not the machine is configured. A name
+  with zero routes and whether or not the machine is configured. Only when it
+  cannot be issued does a route's leaf stand in for it. A name
   this machine does not serve therefore gets the same certificate whether it is
   an unshared route or an invented name, and the certificate names none of the
   machine's local routes. A local `.test` name with no route stays in the error
