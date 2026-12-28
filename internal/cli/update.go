@@ -7,7 +7,6 @@ import (
 	"github.com/filippolmt/proximo/internal/checks"
 	"github.com/filippolmt/proximo/internal/config"
 	"github.com/filippolmt/proximo/internal/docker"
-	"github.com/filippolmt/proximo/internal/tls"
 	"github.com/filippolmt/proximo/internal/version"
 	"github.com/spf13/cobra"
 )
@@ -111,13 +110,11 @@ func runUpdate(cmd *cobra.Command, force bool, image string) error {
 	if err != nil {
 		return err
 	}
-	certDir, err := tls.Dir()
-	if err != nil {
+	opts.Prepare = func() error {
+		_, err := fmt.Fprintf(out, "Converging stack %s -> %s...\n", docker.DisplayVersion(stack.Version), cliVer)
 		return err
 	}
-	reportImage(out, opts)
-	fmt.Fprintf(out, "Converging stack %s -> %s...\n", docker.DisplayVersion(stack.Version), cliVer)
-	if err := docker.Converge(cfg.TLD, certDir, opts); err != nil {
+	if err := docker.Converge(out, cfg.TLD, opts); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Stack updated to %s.\n", cliVer)

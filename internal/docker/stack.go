@@ -9,6 +9,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/filippolmt/proximo/internal/config"
 	"github.com/filippolmt/proximo/internal/observability"
+	"github.com/filippolmt/proximo/internal/tls"
 	"github.com/filippolmt/proximo/internal/version"
 )
 
@@ -59,20 +61,11 @@ func StackDir() (string, error) {
 	return config.SubDir("stack")
 }
 
-// Materialize writes the embedded stack assets to disk, substituting the TLD
+// materialize writes the embedded stack assets to disk, substituting the TLD
 // and the host data-dir path, creates the bind-mounted data subdirectories,
 // copies the TLS material from certDir into the stack, writes the compose
 // environment file pinning the stack image, and returns the stack directory.
-func Materialize(tld, certDir, image string) (string, error) {
-	cfg, err := config.Load()
-	if err != nil {
-		return "", err
-	}
-	return materialize(tld, certDir, image, cfg)
-}
-
-// materialize is Materialize from a configuration the caller already holds,
-// which decides the peer material and the peer services.
+// cfg decides the peer material and the peer services.
 func materialize(tld, certDir, image string, cfg config.Config) (string, error) {
 	dir, err := StackDir()
 	if err != nil {
@@ -148,7 +141,7 @@ func materialize(tld, certDir, image string, cfg config.Config) (string, error) 
 // user email, the observability hub port, the Inspection read-API port, the
 // watcher's Incident read-API port, and the canonical stack image) in an
 // embedded asset. It is deterministic
-// so the substitution can be unit tested directly; the Materialize WalkDir
+// so the substitution can be unit tested directly; the materialize WalkDir
 // closure calls it per file. Data with no sentinel is returned unchanged. The
 // observability email is deterministic from the TLD (its canonical form is
 // observability.Email); only the generated password is injected at runtime via
@@ -277,10 +270,10 @@ func writeEnv(stackDir, tld, image, subnet string) error {
 	return os.WriteFile(filepath.Join(stackDir, ".env"), []byte(content), 0o644)
 }
 
-// EnvImage returns the stack image ref recorded in the materialized .env, or ""
-// when nothing has been materialized yet. It is how `up` and `update` see the
-// sticky --image override they are about to keep or clear.
-func EnvImage() (string, error) {
+// envImage returns the stack image ref recorded in the materialized .env, or ""
+// when nothing has been materialized yet. It is how a converge sees the
+// sticky --image override it is about to keep or clear.
+func envImage() (string, error) {
 	dir, err := StackDir()
 	if err != nil {
 		return "", err
@@ -381,14 +374,25 @@ type ConvergeOpts struct {
 	// only; empty means the configured one. `config subnet` converges onto a
 	// value before it persists it.
 	Subnet string
+	// Prepare, when set, runs once the image change is reported and before
+	// anything is written or taken down; its error stops the converge.
+	Prepare func() error
+}
+
+// convergeDeps is what a converge works through: Compose, what it asks
+// Docker, and the command's standard output. Tests replace the first two.
+type convergeDeps struct {
+	compose Composer
+	stack   stackReader
+	out     io.Writer
 }
 
 // EffectiveImage resolves the ref a converge with these options runs. An
 // explicit --image wins; then a PROXIMO_SRC checkout, which is built rather
 // than pulled; otherwise the version-pinned published ref. Whatever it returns
 // is what the .env records and the services stamp as proximo.image, so the
-// stack can never run one image and declare another — and the CLI must resolve
-// what it reports through here, not re-derive it, for the same reason.
+// stack can never run one image and declare another — and whoever compares or
+// reports the image must resolve it through here, for the same reason.
 func (o ConvergeOpts) EffectiveImage() string {
 	switch {
 	case o.Image != "":
@@ -403,29 +407,54 @@ func (o ConvergeOpts) EffectiveImage() string {
 // Converge materializes the embedded stack to disk and brings it up with
 // ref-aware pull freshness. It is the single bring-up path shared by `proximo
 // up`, `install`, and `proximo update`, so "update now" and "update on next
-// start" cannot drift.
-func Converge(tld, certDir string, opts ConvergeOpts) error {
-	return convergeWith(defaultComposer, tld, certDir, opts)
+// start" cannot drift. out is the command's standard output, where a change of
+// stack image is announced.
+func Converge(out io.Writer, tld string, opts ConvergeOpts) error {
+	return convergeWith(convergeDeps{defaultComposer, dockerStackReader{}, out}, tld, opts)
 }
 
-// convergeWith is Converge with the Composer injected, so a fake composer can
-// assert the issued command sequence for mobile/immutable refs and Force
-// without Docker.
-func convergeWith(c Composer, tld, certDir string, opts ConvergeOpts) error {
-	_, err := convergeCore(c, tld, certDir, opts)
+// convergeWith is Converge with its dependencies injected, so fakes can assert
+// the issued command sequence for mobile/immutable refs and Force without
+// Docker.
+func convergeWith(d convergeDeps, tld string, opts ConvergeOpts) error {
+	_, err := convergeCore(d, tld, opts)
 	return err
 }
 
-// convergeCore materializes the stack and runs the core converge, returning the
-// stack directory so a caller can stage further compose commands into the same
-// project. It is the one place the effective image is resolved and the one
-// place a failure becomes a Remedy — which is why the observability bring-up
-// runs outside it: those services run their own upstream images, and the stack
-// image has nothing to do with them failing. The one exception is a converge
-// that recreates the Stack network: its down removed the observability
-// services, so it brings back the ones that were running, best-effort.
-func convergeCore(c Composer, tld, certDir string, opts ConvergeOpts) (string, error) {
+// reportImage prints the image a converge is about to run whenever it differs
+// from the one the .env records — most importantly the reversal when a sticky
+// --image override is dropped, which any converge without the flag does and
+// which would otherwise be silent. It must run before the .env is rewritten.
+func reportImage(out io.Writer, image string) {
+	prev, err := envImage()
+	if err != nil || prev == "" || prev == image {
+		return
+	}
+	fmt.Fprintf(out, "Stack image: %s (was %s).\n", image, prev)
+}
+
+// convergeCore resolves the certificate directory, reports a change of stack
+// image, runs opts.Prepare, materializes the stack and runs the core converge,
+// returning the stack directory so a caller can stage further compose commands
+// into the same project. It is the one place the effective image is resolved
+// and the one place a failure becomes a Remedy — which is why the
+// observability bring-up runs outside it: those services run their own
+// upstream images, and the stack image has nothing to do with them failing.
+// The one exception is a converge that recreates the Stack network: its down
+// removed the observability services, so it brings back the ones that were
+// running, best-effort.
+func convergeCore(d convergeDeps, tld string, opts ConvergeOpts) (string, error) {
+	certDir, err := tls.Dir()
+	if err != nil {
+		return "", err
+	}
 	image := opts.EffectiveImage()
+	reportImage(d.out, image)
+	if opts.Prepare != nil {
+		if err := opts.Prepare(); err != nil {
+			return "", err
+		}
+	}
 	cfg, err := config.Load()
 	if err != nil {
 		return "", err
@@ -444,16 +473,16 @@ func convergeCore(c Composer, tld, certDir string, opts ConvergeOpts) (string, e
 	// rewritten. A machine that never configured them runs nothing here.
 	if stack, err := StackDir(); err == nil && !peerServices {
 		if roles := composePeerRoles(stack); len(roles) > 0 {
-			if err := c.Compose(stack, peerRemoveCmd(roles)...); err != nil {
+			if err := d.compose.Compose(stack, peerRemoveCmd(roles)...); err != nil {
 				fmt.Fprintf(os.Stderr, "⚠ %s: could not remove the peer services: %v\n", strings.Join(roles, ", "), err)
 			}
 		}
 	}
 	// Asked before the converge recreates Traefik on the loopback, so the one
 	// converge that narrows a stack published on every interface says so.
-	wasEverywhere := onEveryInterface()
-	run := coreRun{c: c, tld: tld, certDir: certDir, image: image, force: opts.Force}
-	old, obs, err := leaveSubnet(c, defaultStackReader, cfg.Subnet)
+	wasEverywhere := d.stack.OnEveryInterface()
+	run := coreRun{convergeDeps: d, tld: tld, certDir: certDir, image: image, force: opts.Force}
+	old, obs, err := leaveSubnet(d, cfg.Subnet)
 	var dir string
 	if err == nil {
 		dir, err = run.onto(cfg)
@@ -477,13 +506,13 @@ func convergeCore(c Composer, tld, certDir string, opts ConvergeOpts) (string, e
 		fmt.Fprintln(os.Stderr, note)
 	}
 	if peerServices {
-		startPeerServices(c, dir, tld, cfg)
+		startPeerServices(d.compose, dir, tld, cfg)
 	}
 	// The down took the observability profile with it; its env files and hub
 	// data survive the re-materialize, so no new bootstrap is needed. Like the
 	// peer services, a failure here never fails the command that serves the TLD.
 	if obs {
-		if err := c.Compose(dir, "--profile", observabilityProfile, "up", "-d"); err != nil {
+		if err := d.compose.Compose(dir, "--profile", observabilityProfile, "up", "-d"); err != nil {
 			fmt.Fprintf(os.Stderr, "⚠ observability did not come back after the stack restarted: %v\n    Remedy: proximo up --observability\n", err)
 		}
 	}
@@ -499,24 +528,24 @@ func convergeCore(c Composer, tld, certDir string, opts ConvergeOpts) (string, e
 // (docs/adr/0009). It returns the subnet left ("" when the network stays) and
 // whether the observability services were running. An unreadable network is
 // left to the converge, which fails on its own terms.
-func leaveSubnet(c Composer, r stackReader, want string) (old string, obs bool, err error) {
-	old, err = r.Subnet()
+func leaveSubnet(d convergeDeps, want string) (old string, obs bool, err error) {
+	old, err = d.stack.Subnet()
 	if err != nil || old == "" || old == want {
 		return "", false, nil
 	}
-	obs, err = r.ObservabilityRunning()
+	obs, err = d.stack.ObservabilityRunning()
 	if err != nil {
 		// Never a reason to keep the old network: the move is the fix.
 		fmt.Fprintf(os.Stderr, "⚠ could not tell whether the observability services run (%v); if they did, bring them back after this converge.\n    Remedy: proximo up --observability\n", err)
 	}
 	fmt.Fprintf(os.Stderr, "stack network: moving from %s to %s; the stack's services restart\n", old, want)
-	return old, obs, downWith(c)
+	return old, obs, downWith(d.compose)
 }
 
 // coreRun is what every core converge of one command shares, whichever subnet
 // it converges onto.
 type coreRun struct {
-	c                   Composer
+	convergeDeps
 	tld, certDir, image string
 	force               bool
 }
@@ -534,8 +563,8 @@ func (r coreRun) onto(cfg config.Config) (string, error) {
 		return "", materializeError{err}
 	}
 	for _, args := range composeConvergeCmds(r.image, r.force) {
-		if err := r.c.Compose(dir, args...); err != nil {
-			return "", remedyFor(r.image, err)
+		if err := r.compose.Compose(dir, args...); err != nil {
+			return "", remedyFor(r.stack, r.image, err)
 		}
 	}
 	return dir, nil
@@ -551,7 +580,7 @@ func (r coreRun) onto(cfg config.Config) (string, error) {
 // that could not be written is no network problem and would fail the rollback
 // too, so either keeps its own error and Remedy.
 func (r coreRun) rollBack(cfg config.Config, old string, moveErr error) (string, error) {
-	if errors.As(moveErr, new(materializeError)) || imageMissing(r.image) {
+	if errors.As(moveErr, new(materializeError)) || imageMissing(r.stack, r.image) {
 		return "", moveErr
 	}
 	want := cfg.Subnet
@@ -567,16 +596,6 @@ func (r coreRun) rollBack(cfg config.Config, old string, moveErr error) (string,
 // a daemon that does not answer costs the notice or the network move, never
 // the converge.
 const stackQueryTimeout = 5 * time.Second
-
-// onEveryInterface reports whether the running stack publishes routed
-// traffic on an unspecified address. A var so converge is testable without
-// Docker; no stack, or no Docker, is false.
-var onEveryInterface = func() bool {
-	ctx, cancel := context.WithTimeout(context.Background(), stackQueryTimeout)
-	defer cancel()
-	info, err := StackStatus(ctx)
-	return err == nil && info.OnEveryInterface()
-}
 
 // stackNetwork is the Compose name of the Stack network.
 const stackNetwork = stackProject + "_default"
@@ -609,18 +628,22 @@ func StackSubnet(ctx context.Context) (string, error) {
 	return "", nil
 }
 
-// stackReader reads what a converge must know about the running stack before
-// it takes it down: the Stack network's actual IPv4 subnet ("" when the
-// network does not exist) and whether the observability services run. Only
-// the IPv4 IPAM config is read: an IPv6 one the daemon adds is not part of the
-// decision (docs/adr/0009). Like Composer it is bound only for execution, so
-// the move-and-rollback logic is testable with a fake.
+// stackReader is everything a converge asks Docker. Like Composer it is bound
+// only for execution, so the converge logic is testable with a fake.
 type stackReader interface {
+	// Subnet is the Stack network's actual IPv4 subnet, "" when the network
+	// does not exist. An IPv6 one the daemon adds is not part of the decision
+	// (docs/adr/0009).
 	Subnet() (string, error)
 	ObservabilityRunning() (bool, error)
+	// OnEveryInterface reports whether the running stack publishes routed
+	// traffic on an unspecified address; no stack, or no Docker, is false.
+	OnEveryInterface() bool
+	// ImagePresent reports whether the image is already on the host.
+	ImagePresent(ref string) bool
 }
 
-// dockerStackReader is the production stackReader: it asks the Docker API.
+// dockerStackReader is the production stackReader: it asks Docker.
 type dockerStackReader struct{}
 
 func (dockerStackReader) Subnet() (string, error) {
@@ -648,20 +671,22 @@ func (dockerStackReader) ObservabilityRunning() (bool, error) {
 	}), nil
 }
 
-// defaultStackReader is the stackReader converges use; tests swap it.
-var defaultStackReader stackReader = dockerStackReader{}
+func (dockerStackReader) OnEveryInterface() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), stackQueryTimeout)
+	defer cancel()
+	info, err := StackStatus(ctx)
+	return err == nil && info.OnEveryInterface()
+}
 
-// imagePresent reports whether the image is already on the host. A var so the
-// remedy path is testable without Docker.
-var imagePresent = func(ref string) bool {
+func (dockerStackReader) ImagePresent(ref string) bool {
 	return exec.Command("docker", "image", "inspect", ref).Run() == nil
 }
 
 // imageMissing reports whether a published stack image is absent from the
 // host: the state a failed pull leaves behind. A local build is never missing
 // in that sense.
-func imageMissing(image string) bool {
-	return image != devImage && !imagePresent(image)
+func imageMissing(stack stackReader, image string) bool {
+	return image != devImage && !stack.ImagePresent(image)
 }
 
 // remedyFor adds an actionable next step to a failed converge when the stack
@@ -676,8 +701,8 @@ func imageMissing(image string) bool {
 // retries on a path that needs the same network, so it usually fails twice and
 // ten times slower — and in the rare case it succeeds it leaves the developer
 // running an image nobody else has, without knowing.
-func remedyFor(image string, err error) error {
-	if !imageMissing(image) {
+func remedyFor(stack stackReader, image string, err error) error {
+	if !imageMissing(stack, image) {
 		return err
 	}
 	return fmt.Errorf("%w\n\nthe stack image %s is not on this host.\nRemedy: docker pull %s",
@@ -690,21 +715,21 @@ func remedyFor(image string, err error) error {
 // once the hub is reachable), then brings up the metrics agent. Sequencing the
 // agent after the bootstrap guarantees it never starts without its hub
 // credentials (design D4). bootstrap may be nil (e.g. in tests).
-func ConvergeObservability(tld, certDir string, opts ConvergeOpts, bootstrap func(stackDir string) error) error {
-	return convergeObservabilityWith(defaultComposer, tld, certDir, opts, bootstrap)
+func ConvergeObservability(out io.Writer, tld string, opts ConvergeOpts, bootstrap func(stackDir string) error) error {
+	return convergeObservabilityWith(convergeDeps{defaultComposer, dockerStackReader{}, out}, tld, opts, bootstrap)
 }
 
-// convergeObservabilityWith is ConvergeObservability with the Composer injected
-// so a fake composer can assert the staged command sequence without Docker. The
-// default `up` carries no --profile flag (core only); only the hub and agent
-// bring-ups activate the observability profile.
-func convergeObservabilityWith(c Composer, tld, certDir string, opts ConvergeOpts, bootstrap func(stackDir string) error) error {
-	dir, err := convergeCore(c, tld, certDir, opts)
+// convergeObservabilityWith is ConvergeObservability with its dependencies
+// injected, so fakes can assert the staged command sequence without Docker.
+// The default `up` carries no --profile flag (core only); only the hub and
+// agent bring-ups activate the observability profile.
+func convergeObservabilityWith(d convergeDeps, tld string, opts ConvergeOpts, bootstrap func(stackDir string) error) error {
+	dir, err := convergeCore(d, tld, opts)
 	if err != nil {
 		return err
 	}
 	for _, args := range composeObservabilityHubCmds() {
-		if err := c.Compose(dir, args...); err != nil {
+		if err := d.compose.Compose(dir, args...); err != nil {
 			return err
 		}
 	}
@@ -714,7 +739,7 @@ func convergeObservabilityWith(c Composer, tld, certDir string, opts ConvergeOpt
 		}
 	}
 	for _, args := range composeObservabilityAgentCmds() {
-		if err := c.Compose(dir, args...); err != nil {
+		if err := d.compose.Compose(dir, args...); err != nil {
 			return err
 		}
 	}

@@ -7,7 +7,6 @@ import (
 	"github.com/filippolmt/proximo/internal/config"
 	"github.com/filippolmt/proximo/internal/docker"
 	"github.com/filippolmt/proximo/internal/platform"
-	"github.com/filippolmt/proximo/internal/tls"
 	"github.com/spf13/cobra"
 )
 
@@ -41,16 +40,9 @@ func runInstall(cmd *cobra.Command) error {
 	}
 
 	fmt.Fprintln(out, "==> Starting the proximo stack")
-	certDir, err := tls.Dir()
-	if err != nil {
-		return err
-	}
 	// First-run host setup installs the canonical thing, so it also clears a
-	// sticky --image override left by an earlier `up`. Say so rather than swap
-	// the image out from under the developer.
-	opts := docker.ConvergeOpts{}
-	reportImage(out, opts)
-	if err := docker.Converge(cfg.TLD, certDir, opts); err != nil {
+	// sticky --image override left by an earlier `up`; Converge says so.
+	if err := docker.Converge(out, cfg.TLD, docker.ConvergeOpts{}); err != nil {
 		return err
 	}
 

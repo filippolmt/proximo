@@ -3,14 +3,12 @@ package cli
 import (
 	"context"
 	"fmt"
-	"io"
 	"time"
 
 	"github.com/filippolmt/proximo/internal/checks"
 	"github.com/filippolmt/proximo/internal/config"
 	"github.com/filippolmt/proximo/internal/docker"
 	"github.com/filippolmt/proximo/internal/observability"
-	"github.com/filippolmt/proximo/internal/tls"
 	"github.com/spf13/cobra"
 )
 
@@ -22,21 +20,6 @@ func imageFlag(cmd *cobra.Command, image *string) {
 	cmd.Flags().StringVar(image, "image", "",
 		"Stack image ref to run instead of the version-pinned one "+
 			"(sticky: cleared by the next up/update without it)")
-}
-
-// reportImage prints the effective stack image whenever this run changes what
-// the stack runs — most importantly the reversal when a sticky --image override
-// is dropped, which would otherwise silently swap the image back. It resolves
-// the ref through the same options the converge will use, so it can never
-// announce one image while the stack starts another. It must be called before
-// Converge, which rewrites the .env it reads.
-func reportImage(out io.Writer, opts docker.ConvergeOpts) {
-	image := opts.EffectiveImage()
-	prev, err := docker.EnvImage()
-	if err != nil || prev == "" || prev == image {
-		return
-	}
-	fmt.Fprintf(out, "Stack image: %s (was %s).\n", image, prev)
 }
 
 func newUpCmd() *cobra.Command {
@@ -56,16 +39,11 @@ func newUpCmd() *cobra.Command {
 			if err := runPreflight(cmd.Context(), cmd.OutOrStdout(), cfg.TLD, checks.Preflight); err != nil {
 				return err
 			}
-			certDir, err := tls.Dir()
-			if err != nil {
-				return err
-			}
 			opts := docker.ConvergeOpts{Image: image}
-			reportImage(cmd.OutOrStdout(), opts)
 			if withObs {
-				return upObservability(cmd, cfg.TLD, certDir, opts)
+				return upObservability(cmd, cfg.TLD, opts)
 			}
-			if err := docker.Converge(cfg.TLD, certDir, opts); err != nil {
+			if err := docker.Converge(cmd.OutOrStdout(), cfg.TLD, opts); err != nil {
 				return err
 			}
 			refreshSkills(cmd.OutOrStdout())
@@ -82,19 +60,20 @@ func newUpCmd() *cobra.Command {
 // upObservability brings the core stack up together with the opt-in
 // observability services and runs the Beszel hub↔agent bootstrap, then prints
 // the dashboard URLs.
-func upObservability(cmd *cobra.Command, tld, certDir string, opts docker.ConvergeOpts) error {
+func upObservability(cmd *cobra.Command, tld string, opts docker.ConvergeOpts) error {
 	out := cmd.OutOrStdout()
 
-	password, err := observability.EnsureSecret()
-	if err != nil {
-		return err
-	}
-	stackDir, err := docker.StackDir()
-	if err != nil {
-		return err
-	}
-	if err := observability.WriteHubEnv(stackDir, password); err != nil {
-		return err
+	var password string
+	opts.Prepare = func() error {
+		var err error
+		if password, err = observability.EnsureSecret(); err != nil {
+			return err
+		}
+		stackDir, err := docker.StackDir()
+		if err != nil {
+			return err
+		}
+		return observability.WriteHubEnv(stackDir, password)
 	}
 
 	email := observability.Email(tld)
@@ -104,7 +83,7 @@ func upObservability(cmd *cobra.Command, tld, certDir string, opts docker.Conver
 		hub := observability.NewHubClient(fmt.Sprintf("http://127.0.0.1:%d", config.ObsHubPort))
 		return observability.Bootstrap(ctx, hub, dir, observability.HubURL(), email, password)
 	}
-	if err := docker.ConvergeObservability(tld, certDir, opts, bootstrap); err != nil {
+	if err := docker.ConvergeObservability(out, tld, opts, bootstrap); err != nil {
 		return err
 	}
 

@@ -1,8 +1,10 @@
 package docker
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,9 +14,19 @@ import (
 	"github.com/moby/moby/api/types/container"
 
 	"github.com/filippolmt/proximo/internal/config"
+	"github.com/filippolmt/proximo/internal/tls"
 )
 
-// TestReplaceSentinels covers the pure substitution lifted out of Materialize:
+// materializeStack materializes the stack from the saved configuration.
+func materializeStack(tld, certDir, image string) (string, error) {
+	cfg, err := config.Load()
+	if err != nil {
+		return "", err
+	}
+	return materialize(tld, certDir, image, cfg)
+}
+
+// TestReplaceSentinels covers the pure substitution lifted out of materialize:
 // __TLD__, __DNSPORT__, and __DATADIR__ are replaced, and content with no
 // sentinel passes through unchanged.
 func TestReplaceSentinels(t *testing.T) {
@@ -39,16 +51,16 @@ func TestReplaceSentinels(t *testing.T) {
 
 // TestMaterializeBindMounts asserts the materialized compose carries the
 // absolute host data-dir bind mount (no unreplaced __DATADIR__ sentinel) and no
-// longer declares a top-level named volumes block, and that Materialize creates
+// longer declares a top-level named volumes block, and that materialize creates
 // the data/traefik bind-mount source.
 func TestMaterializeBindMounts(t *testing.T) {
 	home := t.TempDir()
 	t.Setenv("HOME", home)
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 
-	dir, err := Materialize("test", "", "ghcr.io/filippolmt/proximo:v0.1.0")
+	dir, err := materializeStack("test", "", "ghcr.io/filippolmt/proximo:v0.1.0")
 	if err != nil {
-		t.Fatalf("Materialize: %v", err)
+		t.Fatalf("materialize: %v", err)
 	}
 	composeBytes, err := os.ReadFile(filepath.Join(dir, "docker-compose.yml"))
 	if err != nil {
@@ -72,10 +84,10 @@ func TestMaterializeBindMounts(t *testing.T) {
 		}
 	}
 	if fi, err := os.Stat(filepath.Join(dataDir, "traefik")); err != nil || !fi.IsDir() {
-		t.Errorf("Materialize did not create data/traefik: %v", err)
+		t.Errorf("materialize did not create data/traefik: %v", err)
 	}
 	if fi, err := os.Stat(filepath.Join(dataDir, "beszel")); err != nil || !fi.IsDir() {
-		t.Errorf("Materialize did not create data/beszel: %v", err)
+		t.Errorf("materialize did not create data/beszel: %v", err)
 	}
 }
 
@@ -207,7 +219,7 @@ func TestConvergeRunsCommandSequence(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			c := &recordComposer{}
-			if err := convergeWith(c, "test", "", ConvergeOpts{Force: tc.force, Image: tc.image}); err != nil {
+			if err := convergeWith(convergeDeps{c, fakeStackReader{}, io.Discard}, "test", ConvergeOpts{Force: tc.force, Image: tc.image}); err != nil {
 				t.Fatalf("convergeWith: %v", err)
 			}
 			want := composeConvergeCmds(tc.image, tc.force)
@@ -236,15 +248,15 @@ func TestConvergeWritesImageEnv(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			t.Setenv("PROXIMO_SRC", tc.src)
-			if err := convergeWith(&recordComposer{}, "test", "", ConvergeOpts{Image: tc.give}); err != nil {
+			if err := convergeWith(convergeDeps{&recordComposer{}, fakeStackReader{}, io.Discard}, "test", ConvergeOpts{Image: tc.give}); err != nil {
 				t.Fatalf("convergeWith: %v", err)
 			}
-			got, err := EnvImage()
+			got, err := envImage()
 			if err != nil {
-				t.Fatalf("EnvImage: %v", err)
+				t.Fatalf("envImage: %v", err)
 			}
 			if got != tc.want {
-				t.Errorf("EnvImage = %q, want %q", got, tc.want)
+				t.Errorf("envImage = %q, want %q", got, tc.want)
 			}
 		})
 	}
@@ -260,9 +272,9 @@ func TestDevOverridePointsAtLocalSource(t *testing.T) {
 	src := t.TempDir()
 	t.Setenv("PROXIMO_SRC", src)
 
-	dir, err := Materialize("test", "", ConvergeOpts{}.EffectiveImage())
+	dir, err := materializeStack("test", "", ConvergeOpts{}.EffectiveImage())
 	if err != nil {
-		t.Fatalf("Materialize: %v", err)
+		t.Fatalf("materialize: %v", err)
 	}
 	overridePath := filepath.Join(dir, "docker-compose.override.yml")
 	data, err := os.ReadFile(overridePath)
@@ -291,22 +303,22 @@ func TestDevOverridePointsAtLocalSource(t *testing.T) {
 		}
 	}
 	// The label the services stamp must name what they actually run.
-	if got, err := EnvImage(); err != nil || got != devImage {
-		t.Errorf("EnvImage = %q (err %v), want %q", got, err, devImage)
+	if got, err := envImage(); err != nil || got != devImage {
+		t.Errorf("envImage = %q (err %v), want %q", got, err, devImage)
 	}
 
 	// An explicit --image wins over PROXIMO_SRC: nothing may rebuild over the
 	// ref the developer named.
-	if _, err := Materialize("test", "", "ghcr.io/other/proximo:v9"); err != nil {
-		t.Fatalf("Materialize with --image: %v", err)
+	if _, err := materializeStack("test", "", "ghcr.io/other/proximo:v9"); err != nil {
+		t.Fatalf("materialize with --image: %v", err)
 	}
 	if _, err := os.Stat(overridePath); !os.IsNotExist(err) {
 		t.Errorf("--image did not disable the PROXIMO_SRC build: %v", err)
 	}
 
 	t.Setenv("PROXIMO_SRC", "")
-	if _, err := Materialize("test", "", CanonicalImage()); err != nil {
-		t.Fatalf("Materialize without PROXIMO_SRC: %v", err)
+	if _, err := materializeStack("test", "", CanonicalImage()); err != nil {
+		t.Fatalf("materialize without PROXIMO_SRC: %v", err)
 	}
 	if _, err := os.Stat(overridePath); !os.IsNotExist(err) {
 		t.Errorf("stale dev override left behind: %v", err)
@@ -553,7 +565,7 @@ func TestObservabilityConvergeSequence(t *testing.T) {
 		bootstrapAt = len(c.cmds)
 		return nil
 	}
-	if err := convergeObservabilityWith(c, "test", "", ConvergeOpts{}, bootstrap); err != nil {
+	if err := convergeObservabilityWith(convergeDeps{c, fakeStackReader{}, io.Discard}, "test", ConvergeOpts{}, bootstrap); err != nil {
 		t.Fatalf("convergeObservabilityWith: %v", err)
 	}
 
@@ -614,8 +626,8 @@ func TestStackLogCaps(t *testing.T) {
 func TestDownEmptiesTheInventory(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	if _, err := Materialize("test", "", "ghcr.io/filippolmt/proximo:v0.1.0"); err != nil {
-		t.Fatalf("Materialize: %v", err)
+	if _, err := materializeStack("test", "", "ghcr.io/filippolmt/proximo:v0.1.0"); err != nil {
+		t.Fatalf("materialize: %v", err)
 	}
 	dir, err := config.InventoryDir()
 	if err != nil {
@@ -641,8 +653,8 @@ func TestDownEmptiesTheInventory(t *testing.T) {
 func TestDownTearsDownEverything(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	if _, err := Materialize("test", "", "ghcr.io/filippolmt/proximo:v0.1.0"); err != nil {
-		t.Fatalf("Materialize: %v", err)
+	if _, err := materializeStack("test", "", "ghcr.io/filippolmt/proximo:v0.1.0"); err != nil {
+		t.Fatalf("materialize: %v", err)
 	}
 	c := &recordComposer{}
 	if err := downWith(c); err != nil {
@@ -664,8 +676,8 @@ func TestDownTearsDownEverything(t *testing.T) {
 func TestDownObservabilityScoped(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	if _, err := Materialize("test", "", "ghcr.io/filippolmt/proximo:v0.1.0"); err != nil {
-		t.Fatalf("Materialize: %v", err)
+	if _, err := materializeStack("test", "", "ghcr.io/filippolmt/proximo:v0.1.0"); err != nil {
+		t.Fatalf("materialize: %v", err)
 	}
 	c := &recordComposer{}
 	if err := downObservabilityWith(c); err != nil {
@@ -691,8 +703,8 @@ func TestDownObservabilityScoped(t *testing.T) {
 func TestPurgeRemovesImages(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	if _, err := Materialize("test", "", CanonicalImage()); err != nil {
-		t.Fatalf("Materialize: %v", err)
+	if _, err := materializeStack("test", "", CanonicalImage()); err != nil {
+		t.Fatalf("materialize: %v", err)
 	}
 	called := false
 	orig := purgeImages
@@ -744,11 +756,8 @@ func TestConvergeRemedyOnFailedPull(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			t.Setenv("PROXIMO_SRC", "")
-			orig := imagePresent
-			imagePresent = func(string) bool { return tc.present }
-			t.Cleanup(func() { imagePresent = orig })
 
-			err := convergeWith(errComposer{}, "test", "", ConvergeOpts{Image: tc.image})
+			err := convergeWith(convergeDeps{errComposer{}, fakeStackReader{noImage: !tc.present}, io.Discard}, "test", ConvergeOpts{Image: tc.image})
 			if err == nil {
 				t.Fatal("convergeWith on a failing composer returned nil")
 			}
@@ -841,5 +850,174 @@ func TestAccessLogConfigured(t *testing.T) {
 		} else if got != tc.want {
 			t.Errorf("%s: accessLogConfigured = %v, want %v", name, got, tc.want)
 		}
+	}
+}
+
+// envSpy is a command's standard output that notes, at every write, the stack
+// image the .env still records and how many compose commands already ran.
+type envSpy struct {
+	bytes.Buffer
+	c    *failingUps
+	seen []string
+	ran  int
+}
+
+func (s *envSpy) Write(p []byte) (int, error) {
+	image, err := envImage()
+	if err != nil {
+		return 0, err
+	}
+	s.seen = append(s.seen, image)
+	s.ran += len(s.c.cmds)
+	return s.Buffer.Write(p)
+}
+
+// TestConvergeReportsAnImageChange pins that a converge which changes the stack
+// image says so once, on the command's output, while the .env still records the
+// ref being replaced and before any compose command runs. The refs are the
+// ones the converge uses: naming the canonical one while a PROXIMO_SRC checkout
+// starts a local image would announce one thing and run another.
+func TestConvergeReportsAnImageChange(t *testing.T) {
+	const prev = "ghcr.io/filippolmt/proximo:v0.0.1"
+	core := func(c Composer, r stackReader, out io.Writer, opts ConvergeOpts) error {
+		return convergeWith(convergeDeps{c, r, out}, "test", opts)
+	}
+	withObs := func(c Composer, r stackReader, out io.Writer, opts ConvergeOpts) error {
+		return convergeObservabilityWith(convergeDeps{c, r, out}, "test", opts, nil)
+	}
+	for _, tc := range []struct {
+		name     string
+		converge func(Composer, stackReader, io.Writer, ConvergeOpts) error
+		subnet   string // the network the stack is on, "" for none
+		failUps  int
+		opts     ConvergeOpts
+		src      string
+		want     string
+	}{
+		{name: "core", converge: core, opts: ConvergeOpts{Image: testImage}, want: testImage},
+		{name: "observability", converge: withObs, opts: ConvergeOpts{Image: testImage}, want: testImage},
+		{name: "a cleared override", converge: core, want: CanonicalImage()},
+		{name: "a PROXIMO_SRC checkout", converge: core, src: "/checkout", want: devImage},
+		{name: "subnet move", converge: core, subnet: "172.18.0.0/16", opts: ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"}, want: testImage},
+		{name: "subnet rollback", converge: core, subnet: "172.18.0.0/16", failUps: 1, opts: ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"}, want: testImage},
+		{name: "subnet rollback with observability", converge: withObs, subnet: "172.18.0.0/16", failUps: 1, opts: ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"}, want: testImage},
+		{name: "unchanged image", converge: core, opts: ConvergeOpts{Image: prev}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stack := stubStack(t, tc.subnet, false)
+			t.Setenv("PROXIMO_SRC", tc.src)
+			if _, err := materializeStack("test", "", prev); err != nil {
+				t.Fatal(err)
+			}
+			c := &failingUps{n: tc.failUps}
+			out := &envSpy{c: c}
+			err := tc.converge(c, stack, out, tc.opts)
+			if (err != nil) != (tc.failUps > 0) {
+				t.Fatalf("converge = %v", err)
+			}
+			if tc.want == "" {
+				if out.Len() != 0 {
+					t.Errorf("output = %q, want nothing when the image is unchanged", out.String())
+				}
+				return
+			}
+			if want := "Stack image: " + tc.want + " (was " + prev + ").\n"; out.String() != want {
+				t.Errorf("output = %q, want %q", out.String(), want)
+			}
+			if !slices.Equal(out.seen, []string{prev}) {
+				t.Errorf(".env image at each write = %v, want one write while it still records %s", out.seen, prev)
+			}
+			if out.ran != 0 {
+				t.Errorf("reported after %d compose commands, want before the first", out.ran)
+			}
+		})
+	}
+}
+
+// A converge finds the CA itself: without it the watcher would run without TLS
+// and nothing would say so.
+func TestConvergeCopiesTheCA(t *testing.T) {
+	stack := stubStack(t, "", false)
+	certDir, err := tls.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(certDir, "ca.pem"), []byte("the CA"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := convergeWith(convergeDeps{&recordComposer{}, stack, io.Discard}, "test", ConvergeOpts{Image: testImage}); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := StackDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "ca", "ca.pem")); err != nil || string(got) != "the CA" {
+		t.Errorf("stack CA = %q (err %v), want the one in the certificate directory", got, err)
+	}
+}
+
+// Prepare is where a command puts what must follow the image report but precede
+// any change. A failure there leaves the stack exactly as it was.
+func TestConvergePreparesBetweenTheReportAndTheChange(t *testing.T) {
+	const prev = "ghcr.io/filippolmt/proximo:v0.0.1"
+	for _, fail := range []error{nil, errors.New("not ready")} {
+		stack := stubStack(t, "172.18.0.0/16", false)
+		if _, err := materializeStack("test", "", prev); err != nil {
+			t.Fatal(err)
+		}
+		c := &recordComposer{}
+		out := &bytes.Buffer{}
+		prepared := 0
+		err := convergeWith(convergeDeps{c, stack, out}, "test", ConvergeOpts{
+			Image:  testImage,
+			Subnet: "10.9.0.0/24",
+			Prepare: func() error {
+				prepared++
+				if !strings.Contains(out.String(), "Stack image: "+testImage) {
+					t.Errorf("prepared before the image was reported: output = %q", out)
+				}
+				if image, err := envImage(); err != nil || image != prev {
+					t.Errorf("prepared with .env at %q (err %v), want still %s", image, err, prev)
+				}
+				if len(c.cmds) != 0 {
+					t.Errorf("prepared after compose ran %v", c.cmds)
+				}
+				return fail
+			},
+		})
+		if !errors.Is(err, fail) || prepared != 1 {
+			t.Fatalf("converge = %v after %d preparations, want %v after one", err, prepared, fail)
+		}
+		if fail == nil {
+			continue
+		}
+		if image, err := envImage(); err != nil || image != prev || len(c.cmds) != 0 {
+			t.Errorf("a failed preparation left .env at %q (err %v) and ran %v", image, err, c.cmds)
+		}
+	}
+}
+
+// Without the certificate directory the stack would come up with no CA, and
+// HTTPS would be off with nothing said.
+func TestConvergeStopsWithoutTheCertificateDirectory(t *testing.T) {
+	stack := stubStack(t, "", false)
+	certDir, err := tls.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(certDir); err != nil {
+		t.Fatal(err)
+	}
+	// A file in its place cannot be opened as a directory, even by root.
+	if err := os.WriteFile(certDir, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	c := &recordComposer{}
+	if err := convergeWith(convergeDeps{c, stack, io.Discard}, "test", ConvergeOpts{Image: testImage}); err == nil {
+		t.Error("converged without a certificate directory")
+	}
+	if len(c.cmds) != 0 {
+		t.Errorf("ran %v", c.cmds)
 	}
 }

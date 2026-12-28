@@ -9,6 +9,7 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
+	"io"
 	"math/big"
 	"net"
 	"os"
@@ -394,7 +395,7 @@ func stubSubnetStack(t *testing.T, running bool, statusErr, convergeErr error) *
 	var asked []string
 	origRunning, origConverge := stackRunning, convergeStack
 	stackRunning = func(context.Context) (bool, error) { return running, statusErr }
-	convergeStack = func(_, _ string, opts docker.ConvergeOpts) error {
+	convergeStack = func(_ io.Writer, _ string, opts docker.ConvergeOpts) error {
 		asked = append(asked, opts.Subnet)
 		return convergeErr
 	}
