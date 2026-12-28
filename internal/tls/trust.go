@@ -1,7 +1,10 @@
 package tls
 
 import (
+	"bytes"
+	"context"
 	"crypto/sha1"
+	"crypto/x509"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -30,7 +33,50 @@ func InstallSystemTrust(r platform.Runner) error {
 	if err != nil {
 		return err
 	}
-	return installSystemAnchor(r, caPath, linuxTrustPath)
+	if err := installSystemAnchor(r, caPath, linuxTrustPath); err != nil {
+		return err
+	}
+	removeReplacedCAs(r, caPath)
+	return nil
+}
+
+// removeReplacedCAs takes out of the macOS keychain every local CA but the one at
+// caPath. The keychain adds a regenerated CA beside the old one, which would stay
+// trusted, and uninstall removes by name, which security refuses when two match.
+// Linux and NSS keep one CA under one name. Best-effort: the current CA is
+// already trusted.
+func removeReplacedCAs(r platform.Runner, caPath string) {
+	_ = platform.Dispatch(
+		func() error {
+			ca, err := loadCertPEM(caPath)
+			if err != nil {
+				return err
+			}
+			// A non-zero exit means no match.
+			out, _ := keychainCAs(context.Background())
+			for _, fp := range replacedCAs(out, ca.Raw) {
+				if err := r.Sudo("security", "delete-certificate", "-Z", fp, macSystemKeychain); err != nil {
+					fmt.Fprintf(os.Stderr, "proximo: warning: a previous local CA (SHA-1 %s) is still trusted: %v\n", fp, err)
+				}
+			}
+			return nil
+		},
+		func() error { return nil },
+	)
+}
+
+// replacedCAs is the SHA-1 of every local CA in a PEM bundle other than current.
+// The common name is compared whole: keychainCAs matches a substring.
+func replacedCAs(bundle, current []byte) []string {
+	var fps []string
+	for block, rest := pem.Decode(bundle); block != nil; block, rest = pem.Decode(rest) {
+		c, err := x509.ParseCertificate(block.Bytes)
+		if err != nil || c.Subject.CommonName != caCommonName || bytes.Equal(c.Raw, current) {
+			continue
+		}
+		fps = append(fps, fmt.Sprintf("%X", sha1.Sum(c.Raw)))
+	}
+	return fps
 }
 
 // RemoveSystemTrust removes the local CA from the OS system trust store.

@@ -3,6 +3,7 @@ package cli
 import (
 	"bytes"
 	"io"
+	"os"
 	"slices"
 	"strings"
 	"testing"
@@ -156,5 +157,27 @@ func TestTrustTeamRootRefusesARootThatNoLongerValidates(t *testing.T) {
 	}
 	if len(*calls) != 0 || cfg.TeamRootTrusted != "" {
 		t.Errorf("calls = %v, TeamRootTrusted = %q; want nothing installed", *calls, cfg.TeamRootTrusted)
+	}
+}
+
+// The stack signs with its own copy of the CA, so trust never replaces a damaged
+// one: it names the command that does, and touches neither the file nor a store.
+func TestTrustRefusesADamagedCA(t *testing.T) {
+	calls := stubTrust(t)
+	t.Setenv("HOME", t.TempDir())
+	_, keyPath, err := tls.EnsureCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, []byte("garbage"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	cmd := newTrustCmd()
+	cmd.SetOut(io.Discard)
+	if err := runTrust(cmd); err == nil || !strings.Contains(err.Error(), "proximo install") {
+		t.Errorf("err = %v, want it to name proximo install", err)
+	}
+	if got, _ := os.ReadFile(keyPath); string(got) != "garbage" || len(*calls) != 0 {
+		t.Errorf("trust changed the CA (%q) or the stores (%v)", got, *calls)
 	}
 }

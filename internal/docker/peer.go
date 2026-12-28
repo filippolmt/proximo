@@ -2,11 +2,9 @@ package docker
 
 import (
 	"crypto/ecdsa"
-	"crypto/sha1"
 	"crypto/x509"
 	"encoding/json"
 	"encoding/pem"
-	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -28,14 +26,6 @@ const (
 	peerFile             = "peer.json"
 	peerIntermediateFile = "intermediate.pem"
 	peerKeyFile          = "machine-key.pem"
-)
-
-// peerCertSuffix names a shared container's peer leaf in the certs directory,
-// <safe>.peer.pem. It never matches a local <safe>.crt nor the local sweep's
-// *.crt glob, so the two leaves of one route have separate lifecycles.
-const (
-	peerCertSuffix = ".peer.pem"
-	peerKeySuffix  = ".peer-key.pem"
 )
 
 // PeerNames is what deriving a peer name needs: this machine's label and the
@@ -145,19 +135,19 @@ func copyPeer(caDir, certDir string, cfg config.Config) error {
 	if err != nil {
 		return err
 	}
-	if err := os.WriteFile(filepath.Join(caDir, peerFile), names, 0o644); err != nil {
-		return err
-	}
+	// Atomic, since the watcher reads them at every reconcile and takes a file
+	// half written for a machine that does not share, withdrawing every peer leaf.
+	// The names go last: they are what says the rest is there.
 	for _, f := range files[1:] {
 		data, err := os.ReadFile(filepath.Join(certDir, f))
 		if err != nil {
 			return err
 		}
-		if err := os.WriteFile(filepath.Join(caDir, f), data, 0o600); err != nil {
+		if err := atomicWrite(filepath.Join(caDir, f), data, 0o600); err != nil {
 			return err
 		}
 	}
-	return nil
+	return atomicWrite(filepath.Join(caDir, peerFile), names, 0o644)
 }
 
 // peerMaterial is what the watcher signs peer leaves with.
@@ -166,9 +156,6 @@ type peerMaterial struct {
 	intermediate *x509.Certificate
 	intPEM       []byte
 	key          *ecdsa.PrivateKey
-	// fingerprint identifies the intermediate, so a new ceremony reissues every
-	// peer leaf rather than leaving them under the old one.
-	fingerprint string
 }
 
 // Names is the peer names the material serves, and the zero value without any.
@@ -196,8 +183,7 @@ func loadPeerMaterial(caDir string) *peerMaterial {
 	}
 	return &peerMaterial{
 		names: names, intermediate: intermediate, key: key,
-		intPEM:      pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: intermediate.Raw}),
-		fingerprint: fmt.Sprintf("%X", sha1.Sum(intermediate.Raw)),
+		intPEM: pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: intermediate.Raw}),
 	}
 }
 

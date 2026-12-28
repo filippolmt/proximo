@@ -32,6 +32,8 @@ however healthy the stack is.
 proximo install
 ```
 
+The same failure says so when the CA is on disk but damaged; `install` replaces it.
+
 `proximo doctor` reports this as one failure and **skips** everything that
 depends on it, rather than repeating the same cause a dozen times. The
 pre-install checks still run, so a machine that is also missing Docker says so
@@ -196,9 +198,20 @@ while Traefik's file provider reloaded mid-write, briefly reading an empty file.
 Certificate materialization is now atomic (write-temp-then-rename), so the proxy
 only ever sees a complete file and this error no longer appears on reissue.
 
-If you still see it, the cert is genuinely malformed — a corrupted CA or a
-hand-edited file under `certs/`. Re-run `proximo install` to regenerate the CA,
-then restart the stack.
+A certificate that does not load, such as a hand-edited file under `certs/`, is
+reissued at the next reconcile, within 30 seconds, and Traefik loads the new one. If
+it cannot be reissued, it is left out of Traefik's config. If the error persists,
+the watcher's [log](#where-to-read-watcher-warnings) says why.
+
+`CA not available` or `CA not readable` in that log means the local CA is missing
+or damaged. Certificates already issued stay in service, but no new one can be:
+
+```sh
+proximo install   # replaces a damaged CA, trusts the new one, hands it to the stack
+```
+
+The watcher picks the new CA up at its next reconcile. Fully restart the browser
+afterwards, so that it reads the new CA.
 
 ## macOS Gatekeeper blocks the binary
 

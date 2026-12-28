@@ -3,6 +3,7 @@ package checks
 import (
 	"context"
 	"errors"
+	"io/fs"
 	"net"
 	"os"
 	"path/filepath"
@@ -12,6 +13,7 @@ import (
 
 	"github.com/filippolmt/proximo/internal/docker"
 	"github.com/filippolmt/proximo/internal/skill"
+	"github.com/filippolmt/proximo/internal/tls"
 )
 
 // healthyEnv is a machine where every statement holds. It is the fixture the
@@ -27,6 +29,7 @@ func healthyEnv() Env {
 		ResolverRemedy: "resolvectl status",
 		CertutilRemedy: "sudo apt-get install -y libnss3-tools",
 		FileExists:     func(string) bool { return true },
+		CheckCA:        func() error { return nil },
 		PortHeldBy: func(context.Context, int, string) (PortHolder, string) {
 			return PortStack, "proximo-traefik-1"
 		},
@@ -803,4 +806,20 @@ func runCheck(t *testing.T, env Env, id string) Result {
 	}
 	t.Fatalf("no check %q in the registry", id)
 	return Result{}
+}
+
+// A damaged CA is one failure with install as its Remedy: the trust Checks, whose
+// Remedy would refuse it, wait on it. One that cannot be read is not called damaged.
+func TestDamagedCA(t *testing.T) {
+	for err, want := range map[error]Status{tls.ErrCADamaged: Fail, fs.ErrPermission: Pass} {
+		env := healthyEnv()
+		env.CheckCA = func() error { return err }
+		got := checkByID(t, All(env), IDInstalled).Run(t.Context())
+		if got.Status != want {
+			t.Errorf("%v: status = %v, want %v", err, got.Status, want)
+		}
+		if want == Fail && got.Remedy != "proximo install" {
+			t.Errorf("Remedy = %q", got.Remedy)
+		}
+	}
 }

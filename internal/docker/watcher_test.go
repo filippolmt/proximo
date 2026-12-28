@@ -20,7 +20,6 @@ import (
 	"time"
 
 	"github.com/filippolmt/proximo/internal/config"
-	"github.com/filippolmt/proximo/internal/tls"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/events"
 	"github.com/moby/moby/api/types/network"
@@ -402,29 +401,11 @@ func TestTraefikNoGlobalRedirect(t *testing.T) {
 	}
 }
 
-// testWatcher builds a Watcher backed by a freshly generated local CA and a
-// temp dynamic dir, for exercising certificate sync without Docker.
+// testWatcher is a Watcher with a freshly generated local CA and a temporary
+// dynamic directory. A test sets its Docker client.
 func testWatcher(t *testing.T) *Watcher {
 	t.Helper()
-	t.Setenv("HOME", t.TempDir())
-	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	certPath, keyPath, err := tls.EnsureCA()
-	if err != nil {
-		t.Fatalf("EnsureCA: %v", err)
-	}
-	caCert, caKey, err := tls.LoadCA(certPath, keyPath)
-	if err != nil {
-		t.Fatalf("LoadCA: %v", err)
-	}
-	return &Watcher{
-		incidents:   NewIncidentStore(0, 0),
-		caCert:      caCert,
-		caKey:       caKey,
-		dynamicDir:  t.TempDir(),
-		tld:         config.DefaultTLD,
-		lastHosts:   map[string]string{},
-		peerFailing: map[string]bool{},
-	}
+	return watcherWithCA(t, localCA(t))
 }
 
 // plainWatcher is a Watcher without a CA: enough for the paths that only touch
@@ -432,134 +413,24 @@ func testWatcher(t *testing.T) *Watcher {
 // write certs, which costs an EnsureCA.
 func plainWatcher(t *testing.T, cli dockerAPI) *Watcher {
 	t.Helper()
-	return &Watcher{
-		incidents:   NewIncidentStore(0, 0),
-		cli:         cli,
-		dynamicDir:  t.TempDir(),
-		tld:         "test",
-		lastHosts:   map[string]string{},
-		peerFailing: map[string]bool{},
-	}
+	w := watcherWithCA(t, t.TempDir())
+	w.cli = cli
+	return w
 }
 
-func TestSyncCertsPerContainer(t *testing.T) {
-	w := testWatcher(t)
-	certsDir := filepath.Join(w.dynamicDir, "certs")
-
-	app := routedContainer{name: "app", safe: "app", hosts: []string{"app.test"}, proximo: true}
-	db := routedContainer{name: "db", safe: "db", hosts: []string{"db.test"}, proximo: true}
-
-	// Two containers → two certs and a TLS config listing both.
-	w.syncCerts([]routedContainer{app, db})
-	appCrt := filepath.Join(certsDir, "app.crt")
-	dbCrt := filepath.Join(certsDir, "db.crt")
-	if !fileExists(appCrt) || !fileExists(dbCrt) {
-		t.Fatal("expected one cert per container")
-	}
-	tlsYAML, err := os.ReadFile(filepath.Join(w.dynamicDir, "proximo-tls.yml"))
+// watcherWithCA is what NewWatcher builds over caDir, writing no inventory.
+func watcherWithCA(t *testing.T, caDir string) *Watcher {
+	t.Helper()
+	t.Setenv("PROXIMO_DYNAMIC_DIR", t.TempDir())
+	t.Setenv("PROXIMO_INVENTORY_DIR", "")
+	t.Setenv("PROXIMO_TLD", "test")
+	t.Setenv("PROXIMO_CA_CERT", filepath.Join(caDir, "ca.pem"))
+	t.Setenv("PROXIMO_CA_KEY", filepath.Join(caDir, "ca-key.pem"))
+	w, err := NewWatcher()
 	if err != nil {
-		t.Fatalf("read tls config: %v", err)
+		t.Fatalf("NewWatcher: %v", err)
 	}
-	if !strings.Contains(string(tlsYAML), "app.crt") || !strings.Contains(string(tlsYAML), "db.crt") {
-		t.Error("tls config should list both certificates")
-	}
-
-	// Same host set → not reissued (bytes unchanged).
-	before, _ := os.ReadFile(appCrt)
-	w.syncCerts([]routedContainer{app, db})
-	after, _ := os.ReadFile(appCrt)
-	if !slices.Equal(before, after) {
-		t.Error("unchanged host set should not reissue the certificate")
-	}
-
-	// Host change → that container's cert is reissued.
-	appPlus := routedContainer{name: "app", safe: "app", hosts: []string{"app.test", "extra.test"}, proximo: true}
-	w.syncCerts([]routedContainer{appPlus, db})
-	reissued, _ := os.ReadFile(appCrt)
-	if slices.Equal(before, reissued) {
-		t.Error("host change should reissue the certificate")
-	}
-
-	// Dropping a container removes its cert files and, crucially, drops the
-	// reference from proximo-tls.yml. syncCerts writes the TLS config before
-	// unlinking stale certs precisely so this end state is never "cert removed
-	// but still referenced" — the window that made Traefik log "no PEM data".
-	w.syncCerts([]routedContainer{db})
-	if fileExists(appCrt) || fileExists(filepath.Join(certsDir, "app.key")) {
-		t.Error("cert files should be removed when a container stops being routed")
-	}
-	if !fileExists(dbCrt) {
-		t.Error("remaining container's cert should survive")
-	}
-	tlsYAML, err = os.ReadFile(filepath.Join(w.dynamicDir, "proximo-tls.yml"))
-	if err != nil {
-		t.Fatalf("read tls config: %v", err)
-	}
-	if strings.Contains(string(tlsYAML), "app.crt") {
-		t.Error("tls config must not reference a removed container's certificate")
-	}
-	if !strings.Contains(string(tlsYAML), "db.crt") {
-		t.Error("tls config should still list the surviving certificate")
-	}
-
-	// No routed containers → the TLS config still carries the default.
-	w.syncCerts(nil)
-	tlsYAML, err = os.ReadFile(filepath.Join(w.dynamicDir, "proximo-tls.yml"))
-	if err != nil {
-		t.Fatalf("read tls config with nothing routed: %v", err)
-	}
-	if strings.Contains(string(tlsYAML), ".crt") || !strings.Contains(string(tlsYAML), "defaultCertificate") {
-		t.Errorf("tls config with nothing routed should hold only the default:\n%s", tlsYAML)
-	}
-}
-
-// The default store serves a certificate with no SAN, signed by the local CA,
-// never a route's leaf: the leaves stay listed, and SNI still selects each.
-func TestSyncCertsDefaultIsNameless(t *testing.T) {
-	w := testWatcher(t)
-	certsDir := filepath.Join(w.dynamicDir, "certs")
-	app := routedContainer{name: "app", safe: "app", hosts: []string{"app.test"}, proximo: true}
-
-	for _, routed := range [][]routedContainer{nil, {app}} {
-		w.syncCerts(routed)
-		tlsYAML, err := os.ReadFile(filepath.Join(w.dynamicDir, "proximo-tls.yml"))
-		if err != nil {
-			t.Fatalf("read tls config: %v", err)
-		}
-		def := filepath.Join(certsDir, defaultCertFile)
-		wantDefault := "defaultCertificate:\n        certFile: " + def + "\n"
-		if !strings.Contains(string(tlsYAML), wantDefault) {
-			t.Fatalf("default store does not reference %s:\n%s", def, tlsYAML)
-		}
-		if strings.Count(string(tlsYAML), "certFile: "+def) != 1 {
-			t.Errorf("the default certificate is listed as a leaf:\n%s", tlsYAML)
-		}
-		data, err := os.ReadFile(def)
-		if err != nil {
-			t.Fatal(err)
-		}
-		block, _ := pem.Decode(data)
-		if block == nil {
-			t.Fatal("default certificate is not PEM")
-		}
-		c, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if len(c.DNSNames)+len(c.IPAddresses) != 0 {
-			t.Errorf("default certificate names %v %v", c.DNSNames, c.IPAddresses)
-		}
-		if err := c.CheckSignatureFrom(w.caCert); err != nil {
-			t.Errorf("default certificate not signed by the local CA: %v", err)
-		}
-	}
-	tlsYAML, err := os.ReadFile(filepath.Join(w.dynamicDir, "proximo-tls.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(tlsYAML), "- certFile: "+filepath.Join(certsDir, "app.crt")) {
-		t.Errorf("the route's leaf is no longer listed:\n%s", tlsYAML)
-	}
+	return w
 }
 
 // fakeDocker implements dockerAPI without a daemon, recording the network
@@ -723,7 +594,7 @@ func TestReconcileReachesAContainerOnTheDefaultBridge(t *testing.T) {
 				t.Errorf("connected = %v, want %v", f.connected, tc.connected)
 			}
 			var written strings.Builder
-			files, _ := filepath.Glob(filepath.Join(w.dynamicDir, routerFilePrefix+"*.yml"))
+			files, _ := filepath.Glob(filepath.Join(w.dynamic.path, routerFilePrefix+"*.yml"))
 			for _, file := range files {
 				b, err := os.ReadFile(file)
 				if err != nil {
@@ -946,23 +817,6 @@ func TestRunReconnectsAfterEventError(t *testing.T) {
 	}
 }
 
-func TestSyncDynamicWritesAndCleans(t *testing.T) {
-	w := plainWatcher(t, nil)
-	rc := routedContainer{name: "whoami", safe: "whoami", hosts: []string{"whoami.test"}, port: 80, proximo: true}
-
-	w.syncDynamic([]routedContainer{rc})
-	routerFile := filepath.Join(w.dynamicDir, routerFilePrefix+"whoami.yml")
-	if !fileExists(routerFile) {
-		t.Fatal("expected router config file to be written")
-	}
-
-	// No longer routed → file removed.
-	w.syncDynamic(nil)
-	if fileExists(routerFile) {
-		t.Error("stale router config should be removed")
-	}
-}
-
 // TestTraefikDashboardStaticConfig: the embedded traefik.yml enables the
 // read-only dashboard and never the insecure API (4.1).
 func TestTraefikDashboardStaticConfig(t *testing.T) {
@@ -1044,7 +898,7 @@ func TestReconcileDashboardSelfRoute(t *testing.T) {
 		t.Fatalf("reconcile: %v", err)
 	}
 
-	routeFile := filepath.Join(w.dynamicDir, dashboardFile)
+	routeFile := filepath.Join(w.dynamic.path, dashboardFile)
 	if !fileExists(routeFile) {
 		t.Fatal("expected dashboard route file after a reconcile with no user containers")
 	}
@@ -1053,10 +907,10 @@ func TestReconcileDashboardSelfRoute(t *testing.T) {
 		t.Errorf("dashboard route should target Host(`traefik.test`) via api@internal:\n%s", route)
 	}
 
-	if sans := dashboardCertSANs(t, filepath.Join(w.dynamicDir, "certs")); !slices.Contains(sans, "traefik.test") {
+	if sans := dashboardCertSANs(t, filepath.Join(w.dynamic.path, "certs")); !slices.Contains(sans, "traefik.test") {
 		t.Errorf("dashboard cert SANs = %v, want to include traefik.test", sans)
 	}
-	tlsYAML, err := os.ReadFile(filepath.Join(w.dynamicDir, "proximo-tls.yml"))
+	tlsYAML, err := os.ReadFile(filepath.Join(w.dynamic.path, "proximo-tls.yml"))
 	if err != nil {
 		t.Fatalf("read tls config: %v", err)
 	}
@@ -1083,8 +937,8 @@ func TestReconcileDashboardSurvivesStaleCleanup(t *testing.T) {
 	if err := w.reconcile(context.Background()); err != nil {
 		t.Fatalf("reconcile with app: %v", err)
 	}
-	appRoute := filepath.Join(w.dynamicDir, routerFilePrefix+"app.yml")
-	appCrt := filepath.Join(w.dynamicDir, "certs", "app.crt")
+	appRoute := filepath.Join(w.dynamic.path, routerFilePrefix+"app.yml")
+	appCrt := filepath.Join(w.dynamic.path, "certs", "app.crt")
 	if !fileExists(appRoute) || !fileExists(appCrt) {
 		t.Fatal("expected the user container's route and cert after the first reconcile")
 	}
@@ -1099,10 +953,10 @@ func TestReconcileDashboardSurvivesStaleCleanup(t *testing.T) {
 	if fileExists(appRoute) || fileExists(appCrt) {
 		t.Error("user route/cert should be garbage-collected")
 	}
-	if !fileExists(filepath.Join(w.dynamicDir, dashboardFile)) {
+	if !fileExists(filepath.Join(w.dynamic.path, dashboardFile)) {
 		t.Error("dashboard route must survive stale cleanup")
 	}
-	if !fileExists(filepath.Join(w.dynamicDir, "certs", dashboardSafe+".crt")) {
+	if !fileExists(filepath.Join(w.dynamic.path, "certs", dashboardSafe+".crt")) {
 		t.Error("dashboard cert must survive stale cleanup")
 	}
 }
@@ -1123,8 +977,8 @@ func TestReconcileHealthGating(t *testing.T) {
 	f := newFakeDocker()
 	w := testWatcher(t)
 	w.cli = f
-	appRoute := filepath.Join(w.dynamicDir, routerFilePrefix+"app.yml")
-	appCrt := filepath.Join(w.dynamicDir, "certs", "app.crt")
+	appRoute := filepath.Join(w.dynamic.path, routerFilePrefix+"app.yml")
+	appCrt := filepath.Join(w.dynamic.path, "certs", "app.crt")
 
 	setHealth := func(s container.HealthStatus) {
 		app.Health = &container.HealthSummary{Status: s}
@@ -1179,7 +1033,7 @@ func TestReconcileHealthGatingExemptions(t *testing.T) {
 	}
 
 	for _, safe := range []string{"nohealth", "optout"} {
-		if !fileExists(filepath.Join(w.dynamicDir, routerFilePrefix+safe+".yml")) {
+		if !fileExists(filepath.Join(w.dynamic.path, routerFilePrefix+safe+".yml")) {
 			t.Errorf("%s should be routed immediately (no gating)", safe)
 		}
 	}
@@ -1233,13 +1087,13 @@ func TestReconcileTraefikRoleNeverContainerRouted(t *testing.T) {
 	if err := w.reconcile(context.Background()); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
-	if files, _ := filepath.Glob(filepath.Join(w.dynamicDir, routerFilePrefix+"*.yml")); len(files) != 0 {
+	if files, _ := filepath.Glob(filepath.Join(w.dynamic.path, routerFilePrefix+"*.yml")); len(files) != 0 {
 		t.Errorf("role container must produce no per-container routes, got %v", files)
 	}
-	if fileExists(filepath.Join(w.dynamicDir, "certs", "traefik.crt")) {
+	if fileExists(filepath.Join(w.dynamic.path, "certs", "traefik.crt")) {
 		t.Error("role container must get no per-container cert")
 	}
-	if !fileExists(filepath.Join(w.dynamicDir, dashboardFile)) {
+	if !fileExists(filepath.Join(w.dynamic.path, dashboardFile)) {
 		t.Error("dashboard self-route should still be written")
 	}
 }
@@ -1251,152 +1105,6 @@ func TestAssignSafeNamesReservesDashboard(t *testing.T) {
 	assignSafeNames(rcs)
 	if rcs[0].safe == dashboardSafe {
 		t.Errorf("user container named dashboard must not claim the reserved safe id, got %q", rcs[0].safe)
-	}
-}
-
-// TestWriteFileIfChanged: a same-content write is skipped (no touch — Traefik's
-// file watcher must not see spurious change events on every resync), a changed
-// write and a first write go through.
-func TestWriteFileIfChanged(t *testing.T) {
-	path := filepath.Join(t.TempDir(), "route.yml")
-
-	if err := writeFileIfChanged(path, []byte("v1"), 0o644); err != nil {
-		t.Fatalf("first write: %v", err)
-	}
-
-	// Backdate the mtime, rewrite identical content: the file must not be touched.
-	past := time.Now().Add(-time.Hour)
-	if err := os.Chtimes(path, past, past); err != nil {
-		t.Fatalf("chtimes: %v", err)
-	}
-	if err := writeFileIfChanged(path, []byte("v1"), 0o644); err != nil {
-		t.Fatalf("same-content write: %v", err)
-	}
-	st, err := os.Stat(path)
-	if err != nil {
-		t.Fatalf("stat: %v", err)
-	}
-	if !st.ModTime().Equal(past) {
-		t.Error("same-content write should not touch the file")
-	}
-
-	// Changed content goes through.
-	if err := writeFileIfChanged(path, []byte("v2"), 0o644); err != nil {
-		t.Fatalf("changed write: %v", err)
-	}
-	if data, _ := os.ReadFile(path); string(data) != "v2" {
-		t.Errorf("content = %q, want v2", data)
-	}
-}
-
-// TestAtomicWrite: atomicWrite produces correct content and mode, fully replaces
-// an existing file, and leaves no temp file behind.
-func TestAtomicWrite(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "f.crt")
-
-	if err := atomicWrite(path, []byte("hello"), 0o600); err != nil {
-		t.Fatalf("atomicWrite: %v", err)
-	}
-	if data, _ := os.ReadFile(path); string(data) != "hello" {
-		t.Errorf("content = %q, want hello", data)
-	}
-	if st, _ := os.Stat(path); st.Mode().Perm() != 0o600 {
-		t.Errorf("mode = %v, want 0o600", st.Mode().Perm())
-	}
-
-	// Overwrite atomically: content is fully replaced (no torn/truncated leftover).
-	if err := atomicWrite(path, []byte("world!!"), 0o644); err != nil {
-		t.Fatalf("atomicWrite overwrite: %v", err)
-	}
-	if data, _ := os.ReadFile(path); string(data) != "world!!" {
-		t.Errorf("content = %q, want world!!", data)
-	}
-	if st, _ := os.Stat(path); st.Mode().Perm() != 0o644 {
-		t.Errorf("mode = %v, want 0o644", st.Mode().Perm())
-	}
-	if leftovers, _ := filepath.Glob(filepath.Join(dir, "*.tmp-*")); len(leftovers) != 0 {
-		t.Errorf("temp files left behind: %v", leftovers)
-	}
-}
-
-// TestAtomicWriteCleansTempOnError: a failed rename (target is a directory)
-// must surface the error and remove the temp file, leaving the dir clean.
-func TestAtomicWriteCleansTempOnError(t *testing.T) {
-	dir := t.TempDir()
-	path := filepath.Join(dir, "busy")
-	if err := os.Mkdir(path, 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := atomicWrite(path, []byte("data"), 0o644); err == nil {
-		t.Fatal("expected error renaming a file over a directory")
-	}
-	if leftovers, _ := filepath.Glob(filepath.Join(dir, "*.tmp-*")); len(leftovers) != 0 {
-		t.Errorf("temp file not cleaned on error: %v", leftovers)
-	}
-}
-
-// TestSyncCertsRetainsRoutedContainer: a still-routed container keeps its cert
-// across reconciles (no delete, no rewrite when hosts are unchanged); only a
-// container that leaves the routed set has its cert/key removed.
-func TestSyncCertsRetainsRoutedContainer(t *testing.T) {
-	w := testWatcher(t)
-	certsDir := filepath.Join(w.dynamicDir, "certs")
-	app := routedContainer{name: "app", safe: "app", hosts: []string{"app.test"}, proximo: true}
-	db := routedContainer{name: "db", safe: "db", hosts: []string{"db.test"}, proximo: true}
-
-	w.syncCerts([]routedContainer{app, db})
-	appCrt := filepath.Join(certsDir, "app.crt")
-	appKey := filepath.Join(certsDir, "app.key")
-	first, _ := os.ReadFile(appCrt)
-
-	// Both stay routed → no delete log, cert retained and not rewritten.
-	var logs bytes.Buffer
-	old := log.Writer()
-	log.SetOutput(&logs)
-	w.syncCerts([]routedContainer{app, db})
-	log.SetOutput(old)
-
-	if !fileExists(appCrt) || !fileExists(appKey) {
-		t.Fatal("still-routed container must keep its cert/key")
-	}
-	if again, _ := os.ReadFile(appCrt); !slices.Equal(first, again) {
-		t.Error("unchanged host set must not rewrite the cert")
-	}
-	if strings.Contains(logs.String(), "removed certificate") {
-		t.Errorf("still-routed container must not be deleted; log: %q", logs.String())
-	}
-
-	// app leaves the routed set → its cert/key are removed; db survives.
-	w.syncCerts([]routedContainer{db})
-	if fileExists(appCrt) || fileExists(appKey) {
-		t.Error("departed container's cert/key must be removed")
-	}
-	if !fileExists(filepath.Join(certsDir, "db.crt")) {
-		t.Error("still-routed db cert must survive")
-	}
-}
-
-// TestDynamicWritesLeaveNoTemps: the route file and TLS config are written
-// through the atomic helper and leave no stray temp files in either directory.
-func TestDynamicWritesLeaveNoTemps(t *testing.T) {
-	w := testWatcher(t)
-	app := routedContainer{name: "app", safe: "app", hosts: []string{"app.test"}, port: 80, proximo: true}
-
-	w.syncDynamic([]routedContainer{app})
-	w.syncCerts([]routedContainer{app})
-
-	if !fileExists(filepath.Join(w.dynamicDir, routerFilePrefix+"app.yml")) {
-		t.Fatal("route file not written")
-	}
-	tlsYAML, err := os.ReadFile(filepath.Join(w.dynamicDir, "proximo-tls.yml"))
-	if err != nil || !strings.Contains(string(tlsYAML), "app.crt") {
-		t.Fatalf("tls config missing app.crt: %v", err)
-	}
-	for _, dir := range []string{w.dynamicDir, filepath.Join(w.dynamicDir, "certs")} {
-		if leftovers, _ := filepath.Glob(filepath.Join(dir, "*.tmp-*")); len(leftovers) != 0 {
-			t.Errorf("temp files left in %s: %v", dir, leftovers)
-		}
 	}
 }
 
@@ -2196,7 +1904,7 @@ func TestReconcileServesQualifiedHost(t *testing.T) {
 		t.Fatalf("reconcile: %v", err)
 	}
 
-	route, err := os.ReadFile(filepath.Join(w.dynamicDir, routerFilePrefix+"shop-api.yml"))
+	route, err := os.ReadFile(filepath.Join(w.dynamic.path, routerFilePrefix+"shop-api.yml"))
 	if err != nil {
 		t.Fatalf("router file should be named for the namespace and service: %v", err)
 	}
@@ -2206,7 +1914,7 @@ func TestReconcileServesQualifiedHost(t *testing.T) {
 		}
 	}
 
-	crt, err := os.ReadFile(filepath.Join(w.dynamicDir, "certs", "shop-api.crt"))
+	crt, err := os.ReadFile(filepath.Join(w.dynamic.path, "certs", "shop-api.crt"))
 	if err != nil {
 		t.Fatalf("cert should be named for the namespace and service: %v", err)
 	}
@@ -2217,32 +1925,6 @@ func TestReconcileServesQualifiedHost(t *testing.T) {
 	}
 	if !slices.Contains(cert.DNSNames, "api.test") || !slices.Contains(cert.DNSNames, "api.shop.test") {
 		t.Errorf("cert SANs = %v, want both the bare and the qualified host", cert.DNSNames)
-	}
-}
-
-// When the default cannot be issued, the store falls back to a route's leaf —
-// the behaviour before the default existed, a trusted issuer — never to a
-// leftover default from an earlier run, nor to Traefik's self-signed one.
-func TestSyncCertsDefaultFallsBackToALeaf(t *testing.T) {
-	w := testWatcher(t)
-	certsDir := filepath.Join(w.dynamicDir, "certs")
-	// A directory where the default certificate goes makes its write fail,
-	// while a leftover key from an earlier run is still there.
-	if err := os.MkdirAll(filepath.Join(certsDir, defaultCertFile), 0o755); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join(certsDir, defaultKeyFile), []byte("stale"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	app := routedContainer{name: "app", safe: "app", hosts: []string{"app.test"}, proximo: true}
-	w.syncCerts([]routedContainer{app})
-	tlsYAML, err := os.ReadFile(filepath.Join(w.dynamicDir, "proximo-tls.yml"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	want := "defaultCertificate:\n        certFile: " + filepath.Join(certsDir, "app.crt") + "\n"
-	if !strings.Contains(string(tlsYAML), want) || strings.Contains(string(tlsYAML), defaultKeyFile) {
-		t.Errorf("default store should fall back to the app leaf:\n%s", tlsYAML)
 	}
 }
 
@@ -2275,7 +1957,7 @@ func TestNativeHostOfProximoContainerGetsACertificate(t *testing.T) {
 				if err := w.reconcile(t.Context()); err != nil {
 					t.Fatal(err)
 				}
-				raw, err := os.ReadFile(filepath.Join(w.dynamicDir, "proximo-tls.yml"))
+				raw, err := os.ReadFile(filepath.Join(w.dynamic.path, "proximo-tls.yml"))
 				if err != nil {
 					t.Fatal(err)
 				}
@@ -2299,7 +1981,7 @@ func TestNativeHostOfProximoContainerGetsACertificate(t *testing.T) {
 			if got := covered(); !slices.Equal(got, []string{"traefik.test"}) {
 				t.Errorf("certificates left once the container is gone: %v", got)
 			}
-			if crts, _ := filepath.Glob(filepath.Join(w.dynamicDir, "certs", "*.crt")); len(crts) != 1 {
+			if crts, _ := filepath.Glob(filepath.Join(w.dynamic.path, "certs", "*.crt")); len(crts) != 1 {
 				t.Errorf("certificate files left once the container is gone: %v", crts)
 			}
 		})

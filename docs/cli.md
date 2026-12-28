@@ -194,7 +194,10 @@ the CA never made it into the browser's store or was regenerated.
   add removes any stale entry first. Re-run it freely.
 - **Needs sudo, no Docker**: it only writes host trust stores.
 - Reuses the existing CA (it never rotates it), so already-issued certificates
-  stay valid. **Fully restart the browser afterwards** to pick up the CA.
+  stay valid. A CA whose files are damaged is refused: `proximo install` replaces
+  it and hands the new one to the stack.
+- On macOS, a previous local CA still in the system keychain is removed.
+  **Fully restart the browser afterwards** to pick up the CA.
 
 **Peer sharing.** `trust` and `install`: with `team-root` set, also install the team root
 in the system and NSS stores, as a second anchor, under names of its own; without

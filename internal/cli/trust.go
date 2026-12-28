@@ -1,6 +1,7 @@
 package cli
 
 import (
+	"errors"
 	"fmt"
 	"io"
 
@@ -28,7 +29,9 @@ func newTrustCmd() *cobra.Command {
 			"neither DNS nor the Docker stack, so it is safe to run while proximo is\n" +
 			"up — use it when a browser stops trusting https://<name>.<tld>, e.g. after\n" +
 			"the CA was regenerated or never made it into the store. The trust writes\n" +
-			"are idempotent. Fully restart the browser afterwards to pick up the CA.",
+			"are idempotent. Fully restart the browser afterwards to pick up the CA.\n" +
+			"A damaged CA is refused: `proximo install` replaces it and hands the new\n" +
+			"one to the stack.",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			return runTrust(cmd)
@@ -39,8 +42,11 @@ func newTrustCmd() *cobra.Command {
 func runTrust(cmd *cobra.Command) error {
 	out := cmd.OutOrStdout()
 
-	// EnsureCA reuses the existing CA and only mints one on a fresh host, so
-	// re-trusting never rotates the CA out from under already-issued leaf certs.
+	// Only install hands a new CA to the stack. Replacing a damaged one here would
+	// untrust every certificate the stack still signs with its own copy.
+	if err := tls.CheckCA(); errors.Is(err, tls.ErrCADamaged) {
+		return fmt.Errorf("%w; run `proximo install` to replace it", err)
+	}
 	if _, _, err := tls.EnsureCA(); err != nil {
 		return err
 	}

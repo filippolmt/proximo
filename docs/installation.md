@@ -84,7 +84,8 @@ This runs, in order:
    a prompt that fails (no terminal to ask on) does not stop the install: the
    privileged steps below decide that for themselves.
 3. **Generate the local CA** — a P-256 ECDSA CA created on first run and reused
-   afterwards, stored under your [state home](#state-home-proximo).
+   afterwards, stored under your [state home](#state-home-proximo). One whose files
+   are damaged is replaced.
 4. **Configure the host resolver** — routes `*.<tld>` lookups to the local DNS
    server (see [what it changes](#what-install-changes-on-your-host)).
 5. **Install CA trust** — adds the CA to the OS system trust store and, when
@@ -95,6 +96,9 @@ This runs, in order:
 6. **Start the stack** — materializes and `docker compose up -d --build`s the
    embedded Traefik + DNS + watcher stack.
 7. **Save config** — persists the chosen TLD.
+
+If one of the host steps (3–5) fails, those already made are undone, except what the
+host had before: a CA, its trust and a resolver file from an earlier install stay.
 
 When it finishes, containers labeled with a host under the TLD are reachable at
 `https://<host>` with trusted HTTPS.

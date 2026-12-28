@@ -1,10 +1,7 @@
 package docker
 
 import (
-	"bytes"
 	"context"
-	"crypto/ecdsa"
-	"crypto/x509"
 	"fmt"
 	"log"
 	"os"
@@ -18,12 +15,10 @@ import (
 
 	"github.com/filippolmt/proximo/internal/config"
 	inspecthop "github.com/filippolmt/proximo/internal/inspect"
-	"github.com/filippolmt/proximo/internal/tls"
 	"github.com/moby/moby/api/types/container"
 	"github.com/moby/moby/api/types/events"
 	"github.com/moby/moby/api/types/network"
 	"github.com/moby/moby/client"
-	"golang.org/x/crypto/bcrypt"
 )
 
 const (
@@ -116,24 +111,11 @@ const (
 	inspectorService = "inspector"
 	inspectorPort    = 9000
 
-	// routerFilePrefix prefixes the per-container Traefik dynamic config files
-	// the watcher writes into the file-provider directory.
-	routerFilePrefix = "proximo-route-"
-
 	// dashboardSafe is the reserved safe id of the watcher's dashboard
 	// self-route (cert files certs/dashboard.crt/.key). assignSafeNames keeps
 	// user containers away from it, and the self-route is rebuilt every
 	// reconcile, so stale cleanup always sees it as active.
 	dashboardSafe = "dashboard"
-	// defaultCertFile and defaultKeyFile hold the nameless default certificate
-	// in the certs directory. The .pem extension keeps them clear of every
-	// per-container <safe>.crt/.key pair and of the stale sweep's *.crt glob.
-	defaultCertFile = "default.pem"
-	defaultKeyFile  = "default-key.pem"
-	// dashboardFile is the stable dynamic-config filename of the dashboard
-	// self-route. It deliberately does not match the proximo-route-* cleanup
-	// glob, so the per-container stale sweep can never collect it.
-	dashboardFile = "proximo-dashboard.yml"
 )
 
 // dashboardHost returns the reserved hostname serving Traefik's dashboard for
@@ -289,29 +271,20 @@ type dockerAPI interface {
 }
 
 // Watcher keeps Traefik attached to the Docker networks of routed containers and
-// issues a CA-signed certificate per container, written to Traefik's
-// file-provider directory.
+// publishes their routes and certificates to Traefik's file-provider directory.
 type Watcher struct {
-	cli        dockerAPI
-	caCert     *x509.Certificate
-	caKey      *ecdsa.PrivateKey
-	dynamicDir string
+	cli dockerAPI
+	// dynamic is what Traefik reads: every route is published through it.
+	dynamic *dynamicDir
 	// inventoryDir is where the effective-route inventory is kept current for
 	// tools that read it without running the CLI ("" = not written).
 	inventoryDir string
 	// tld is the configured proximo TLD (from PROXIMO_TLD), used to build the
 	// dashboard self-route host traefik.<tld>.
 	tld string
-	// lastHosts caches the last-issued host set per container (keyed by safe
-	// name) so certs are reissued only when a container's hosts change. A
-	// peer leaf is keyed "peer:"+safe (":" is never in a safe name) and caches
-	// the intermediate's fingerprint with its peer names.
-	lastHosts map[string]string
 	// caDir is the stack's ca directory, which also carries the peer material
-	// when this machine shares; peer is what was read from it this reconcile,
-	// nil on a machine that has not opted in.
+	// when this machine shares.
 	caDir string
-	peer  *peerMaterial
 	// peerFailing holds each peer service that will not start, so its
 	// failure is logged once rather than every 30 s.
 	peerFailing map[string]bool
@@ -319,15 +292,6 @@ type Watcher struct {
 	// previous reconcile found, so each is logged when it appears rather than on
 	// every pass.
 	loggedWarnings map[string]bool
-	// defaultIssued records that this process issued the default certificate,
-	// so it is issued once per watcher start, under the CA it holds.
-	defaultIssued bool
-	// authHashes caches the bcrypt hash of each plaintext basic-auth secret
-	// (keyed by user+"\x00"+plaintext) so a stable hash is reused across
-	// reconciles. bcrypt's random salt would otherwise produce a different hash
-	// every pass, rewriting the router file and thrashing Traefik's file-provider
-	// reload on every reconcile.
-	authHashes map[string]string
 	// incidents is what the runtime declared about the containers proximo knows.
 	// It lives here because the watcher is the one stack service holding both the
 	// Docker socket and the event subscription — the hop has neither, by design.
@@ -341,31 +305,19 @@ func NewWatcher() (*Watcher, error) {
 	if err != nil {
 		return nil, err
 	}
-	w := &Watcher{
-		cli:        cli,
-		dynamicDir: getenv("PROXIMO_DYNAMIC_DIR", "/etc/traefik/dynamic"),
+	caCert := getenv("PROXIMO_CA_CERT", "/ca/ca.pem")
+	return &Watcher{
+		cli:     cli,
+		dynamic: openDynamicDir(getenv("PROXIMO_DYNAMIC_DIR", "/etc/traefik/dynamic"), caCert, getenv("PROXIMO_CA_KEY", "/ca/ca-key.pem")),
 		// Unset on a stack materialized before the inventory existed: then
 		// there is no mount to write into, and nothing is written.
 		inventoryDir:   os.Getenv("PROXIMO_INVENTORY_DIR"),
-		caDir:          filepath.Dir(getenv("PROXIMO_CA_CERT", "/ca/ca.pem")),
+		caDir:          filepath.Dir(caCert),
 		tld:            getenv("PROXIMO_TLD", config.DefaultTLD),
-		lastHosts:      map[string]string{},
-		authHashes:     map[string]string{},
 		peerFailing:    map[string]bool{},
 		loggedWarnings: map[string]bool{},
 		incidents:      NewIncidentStore(0, 0),
-	}
-
-	caCert, caKey, err := tls.LoadCA(
-		getenv("PROXIMO_CA_CERT", "/ca/ca.pem"),
-		getenv("PROXIMO_CA_KEY", "/ca/ca-key.pem"),
-	)
-	if err != nil {
-		log.Printf("proximo watcher: CA not available, HTTPS certs disabled: %v", err)
-	} else {
-		w.caCert, w.caKey = caCert, caKey
-	}
-	return w, nil
+	}, nil
 }
 
 // Incidents is the store the watcher records into, for the loopback read API the
@@ -374,11 +326,8 @@ func (w *Watcher) Incidents() *IncidentStore { return w.incidents }
 
 // Run reconciles once, then reacts to Docker events with a periodic resync.
 func (w *Watcher) Run(ctx context.Context) error {
-	// Sweep temp files a prior crash mid-write may have stranded: atomicWrite
-	// removes its own temps, so only a hard kill leaves one behind — one sweep at
-	// startup is enough (covers the certs dir, the dynamic root and the
-	// inventory, whose directory consumers mount).
-	cleanStrayTemps(filepath.Join(w.dynamicDir, "certs"), w.dynamicDir)
+	// The dynamic directory swept its own stranded temp files when it was opened;
+	// this is the inventory's turn, whose directory consumers mount.
 	if w.inventoryDir != "" {
 		cleanStrayTemps(w.inventoryDir)
 	}
@@ -492,45 +441,18 @@ func (w *Watcher) reconcile(ctx context.Context) error {
 
 	// Read afresh each pass, so the stack picks up a ceremony at the next
 	// reconcile; nil on a machine that has not opted in, or one missing a value.
-	w.peer = nil
-	if w.caDir != "" {
-		w.peer = loadPeerMaterial(w.caDir)
-	}
-	plan := w.hashPasswords(planRoutes(ctx, w.cli.ContainerInspect, containers, w.tld, w.peer.Names()))
-	w.logWarnings(plan.warnings)
+	peer := loadPeerMaterial(w.caDir)
+	plan := planRoutes(ctx, w.cli.ContainerInspect, containers, w.tld, peer.Names())
 
 	w.syncNetworks(ctx, "traefik", traefikID, traefikNets, plan.traefikNets)
 	if inspectorID != "" {
 		w.syncNetworks(ctx, "inspector", inspectorID, inspectorNets, plan.inspectorNets)
 	}
-	w.syncDynamic(plan.routes)
-	w.syncCerts(plan.routes)
+	// Reported as published: a route may be withheld on the way.
+	plan = w.dynamic.publish(plan, peer)
+	w.logWarnings(plan.warnings)
 	w.writeInventory(plan.rows)
 	return nil
-}
-
-// hashPasswords makes every planned basic-auth password the hash Traefik reads.
-// A route left with no credential is withheld before anything is written, which
-// may give its hosts to a route not hashed yet: hence the loop, one container
-// shorter each time.
-func (w *Watcher) hashPasswords(plan routePlan) routePlan {
-	for {
-		failed := map[string]string{}
-		for i := range plan.routes {
-			rc := &plan.routes[i]
-			if len(rc.mw.auth) == 0 {
-				continue
-			}
-			w.materializeAuth(rc)
-			if len(rc.mw.auth) == 0 {
-				failed[rc.id] = authUnusableNote("no password could be hashed")
-			}
-		}
-		if len(failed) == 0 {
-			return plan
-		}
-		plan = plan.withhold(failed)
-	}
 }
 
 // logWarnings logs a plan's warnings: one marked once when it appears, the
@@ -798,79 +720,6 @@ func portFromExposed(ports network.PortSet) (port, count int, ok bool) {
 	return 0, len(tcp), false
 }
 
-// syncDynamic writes one Traefik dynamic config file per proximo-routed
-// container (HTTP router + service) and per container with denied native rules,
-// and removes stale files for containers that
-// are no longer routed.
-func (w *Watcher) syncDynamic(routed []routedContainer) {
-	active := map[string]bool{}
-	for _, rc := range routed {
-		if !rc.proximo && rc.denied == nil {
-			continue
-		}
-		config := renderRouter(rc)
-		if rc.denied != nil {
-			config = renderDeny(rc)
-		}
-		// Traefik runs the file as a Go template before parsing it as YAML. A
-		// "{{" can only come from a label, inside a double-quoted string.
-		config = bytes.ReplaceAll(config, []byte("{{"), []byte(`\x7b\x7b`))
-		active[rc.safe] = true
-		path := filepath.Join(w.dynamicDir, routerFilePrefix+rc.safe+".yml")
-		if rc.internal {
-			// The dashboard self-route lives under its own stable filename,
-			// outside the proximo-route-* glob, so the stale sweep below can
-			// never collect it.
-			path = filepath.Join(w.dynamicDir, dashboardFile)
-		}
-		if err := writeFileIfChanged(path, config, 0o644); err != nil {
-			log.Printf("proximo watcher: write router config %s: %v", rc.safe, err)
-		}
-	}
-
-	matches, _ := filepath.Glob(filepath.Join(w.dynamicDir, routerFilePrefix+"*.yml"))
-	for _, path := range matches {
-		safe := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), routerFilePrefix), ".yml")
-		if active[safe] {
-			continue
-		}
-		if err := os.Remove(path); err != nil && !os.IsNotExist(err) {
-			log.Printf("proximo watcher: remove stale router config %s: %v", safe, err)
-			continue
-		}
-		log.Printf("proximo watcher: removed stale router config for %s", safe)
-	}
-}
-
-// materializeAuth replaces each plaintext basic-auth secret in rc with its
-// bcrypt hash (the form Traefik's basicAuth consumes), passing through secrets
-// already in htpasswd hash form. Hashes are cached per plaintext so the emitted
-// router file is byte-stable across reconciles (see Watcher.authHashes). A
-// hashing failure drops that one credential with a warning, leaving the rest;
-// hashPasswords withholds a route left with none.
-func (w *Watcher) materializeAuth(rc *routedContainer) {
-	var kept []authCred // never the label's own slice: the plan still holds it
-	for _, c := range rc.mw.auth {
-		if c.hashed {
-			kept = append(kept, c)
-			continue
-		}
-		key := c.user + "\x00" + c.secret
-		h, ok := w.authHashes[key]
-		if !ok {
-			b, err := bcrypt.GenerateFromPassword([]byte(c.secret), bcrypt.DefaultCost)
-			if err != nil {
-				log.Printf("proximo watcher: container %s: hashing a %s password: %v; credential dropped", rc.name, proximoAuthLabel, err)
-				continue
-			}
-			h = string(b)
-			w.authHashes[key] = h
-		}
-		kept = append(kept, authCred{user: c.user, secret: h, hashed: true})
-	}
-	rc.mw.auth = kept
-}
-
 // routerRule builds a container's Traefik rule: the host alternation, combined
 // with PathPrefix when rc.path is set. Hosts and the path prefix are validated
 // to safe charsets before reaching here, so templating them into the rule is
@@ -1086,286 +935,6 @@ func renderTCPRouter(rc routedContainer) []byte {
 	return []byte(b.String())
 }
 
-// syncCerts issues one CA-signed certificate per routed container (SANs = that
-// container's hosts), regenerates the Traefik dynamic TLS file listing them all,
-// and removes certs for containers no longer routed. A container's cert is
-// reissued only when its host set changes.
-func (w *Watcher) syncCerts(routed []routedContainer) {
-	if w.caCert == nil {
-		return
-	}
-	certsDir := filepath.Join(w.dynamicDir, "certs")
-	if err := os.MkdirAll(certsDir, 0o755); err != nil {
-		log.Printf("proximo watcher: mkdir certs: %v", err)
-		return
-	}
-
-	hasDefault := w.syncDefaultCert(certsDir)
-
-	active := map[string]bool{}
-	peerActive := map[string]bool{}
-	var entries []routedContainer
-	for _, rc := range routed {
-		if len(rc.hosts) == 0 {
-			continue
-		}
-		active[rc.safe] = true
-		entries = append(entries, rc)
-		if w.syncPeerLeaf(certsDir, rc) {
-			peerActive[rc.safe] = true
-		}
-
-		hosts := append([]string(nil), rc.hosts...)
-		sort.Strings(hosts)
-		key := strings.Join(hosts, ",")
-		crt := filepath.Join(certsDir, rc.safe+".crt")
-		pkey := filepath.Join(certsDir, rc.safe+".key")
-		if w.lastHosts[rc.safe] == key && fileExists(crt) && fileExists(pkey) {
-			continue
-		}
-
-		certPEM, keyPEM, err := tls.IssueHostCert(w.caCert, w.caKey, hosts)
-		if err != nil {
-			log.Printf("proximo watcher: issue cert for %s: %v", rc.safe, err)
-			continue
-		}
-		if err := atomicWrite(crt, certPEM, 0o644); err != nil {
-			log.Printf("proximo watcher: write cert %s: %v", rc.safe, err)
-			continue
-		}
-		if err := atomicWrite(pkey, keyPEM, 0o600); err != nil {
-			log.Printf("proximo watcher: write key %s: %v", rc.safe, err)
-			continue
-		}
-		w.lastHosts[rc.safe] = key
-		log.Printf("proximo watcher: issued certificate for %s: %s", rc.safe, key)
-	}
-
-	// Order matters: regenerate the TLS config (dropping references to departed
-	// containers) before unlinking their cert files. The reverse order leaves a
-	// window where proximo-tls.yml still points at an already-removed .crt, so
-	// Traefik's file provider reloads against a missing cert and logs
-	// "failed to find any PEM data". Writing the config first makes the
-	// intermediate state "cert present but no longer referenced" — harmless.
-	w.writeTLSConfig(certsDir, entries, peerActive, hasDefault)
-	w.removeStaleCerts(certsDir, active)
-	w.removeStalePeerLeaves(certsDir, peerActive)
-}
-
-// syncPeerLeaf issues a shared route's peer leaf: signed by this machine's
-// intermediate, its peer names as exact SANs, the intermediate presented after
-// it, since a colleague's machine holds only the team root. It is reissued
-// when the peer names or the intermediate change, and reports whether a leaf
-// is in place.
-func (w *Watcher) syncPeerLeaf(certsDir string, rc routedContainer) bool {
-	if len(rc.peer) == 0 || w.peer == nil {
-		return false
-	}
-	hosts := append([]string(nil), rc.peer...)
-	sort.Strings(hosts)
-	key := w.peer.fingerprint + ":" + strings.Join(hosts, ",")
-	cacheKey := "peer:" + rc.safe
-	crt := filepath.Join(certsDir, rc.safe+peerCertSuffix)
-	pkey := filepath.Join(certsDir, rc.safe+peerKeySuffix)
-	if w.lastHosts[cacheKey] == key && fileExists(crt) && fileExists(pkey) {
-		return true
-	}
-	certPEM, keyPEM, err := tls.IssueHostCert(w.peer.intermediate, w.peer.key, rc.peer)
-	if err != nil {
-		log.Printf("proximo watcher: issue peer certificate for %s: %v", rc.safe, err)
-		return false
-	}
-	if err := atomicWrite(crt, append(certPEM, w.peer.intPEM...), 0o644); err != nil {
-		log.Printf("proximo watcher: write peer cert %s: %v", rc.safe, err)
-		return false
-	}
-	if err := atomicWrite(pkey, keyPEM, 0o600); err != nil {
-		log.Printf("proximo watcher: write peer key %s: %v", rc.safe, err)
-		return false
-	}
-	w.lastHosts[cacheKey] = key
-	log.Printf("proximo watcher: issued peer certificate for %s: %s", rc.safe, strings.Join(hosts, ","))
-	return true
-}
-
-// removeStalePeerLeaves deletes the peer leaf of every route no longer shared,
-// so removing proximo.share withdraws it at the next reconcile. Like
-// removeStaleCerts, it runs after the TLS config stopped referencing them.
-func (w *Watcher) removeStalePeerLeaves(certsDir string, active map[string]bool) {
-	matches, _ := filepath.Glob(filepath.Join(certsDir, "*"+peerCertSuffix))
-	for _, crt := range matches {
-		safe := strings.TrimSuffix(filepath.Base(crt), peerCertSuffix)
-		if active[safe] {
-			continue
-		}
-		_ = os.Remove(crt)
-		_ = os.Remove(filepath.Join(certsDir, safe+peerKeySuffix))
-		delete(w.lastHosts, "peer:"+safe)
-		log.Printf("proximo watcher: removed peer certificate for %s", safe)
-	}
-}
-
-// syncDefaultCert issues the nameless default certificate once per watcher
-// start, and again should its files disappear. It reports whether this process
-// wrote them: a leftover pair from an earlier run may chain to a CA since
-// replaced, so a failed issuance never falls back to it.
-func (w *Watcher) syncDefaultCert(certsDir string) bool {
-	crt := filepath.Join(certsDir, defaultCertFile)
-	pkey := filepath.Join(certsDir, defaultKeyFile)
-	if w.defaultIssued && fileExists(crt) && fileExists(pkey) {
-		return true
-	}
-	w.defaultIssued = false
-	certPEM, keyPEM, err := tls.IssueDefaultCert(w.caCert, w.caKey)
-	if err != nil {
-		log.Printf("proximo watcher: issue default certificate: %v", err)
-		return false
-	}
-	if err := atomicWrite(crt, certPEM, 0o644); err != nil {
-		log.Printf("proximo watcher: write default certificate: %v", err)
-		return false
-	}
-	if err := atomicWrite(pkey, keyPEM, 0o600); err != nil {
-		log.Printf("proximo watcher: write default key: %v", err)
-		return false
-	}
-	w.defaultIssued = true
-	log.Printf("proximo watcher: issued the default certificate")
-	return true
-}
-
-// removeStaleCerts deletes cert/key files (and forgets cached host sets) only
-// for containers absent from the current routed set. A still-routed container
-// keeps its cert: when its host set changes the cert is rewritten in place via
-// atomicWrite (see syncCerts), so a host-set change never goes through a
-// remove-then-recreate empty-file window — only a genuinely departed container's
-// cert is removed here. Callers must run writeTLSConfig first (see syncCerts):
-// the certs removed here are already unreferenced by proximo-tls.yml, so
-// Traefik's reload on the deletion event never hits a referenced-but-absent cert.
-func (w *Watcher) removeStaleCerts(certsDir string, active map[string]bool) {
-	matches, _ := filepath.Glob(filepath.Join(certsDir, "*.crt"))
-	for _, crt := range matches {
-		safe := strings.TrimSuffix(filepath.Base(crt), ".crt")
-		if active[safe] {
-			continue
-		}
-		pkey := filepath.Join(certsDir, safe+".key")
-		_ = os.Remove(crt)
-		_ = os.Remove(pkey)
-		delete(w.lastHosts, safe)
-		log.Printf("proximo watcher: removed certificate for %s", safe)
-	}
-}
-
-// writeTLSConfig regenerates proximo-tls.yml listing every per-container
-// certificate. The default store holds the nameless default certificate, never
-// a route's leaf: a name this machine does not serve gets a certificate that
-// names nothing, rather than another route's names or Traefik's built-in
-// self-signed default. Should the default be missing, the first (sorted) leaf
-// backs the store instead, keeping a trusted issuer. sniStrict is not used: it
-// is global, and would turn local clients without SNI into handshake failures.
-func (w *Watcher) writeTLSConfig(certsDir string, entries []routedContainer, peerActive map[string]bool, hasDefault bool) {
-	tlsPath := filepath.Join(w.dynamicDir, "proximo-tls.yml")
-	if len(entries) == 0 && !hasDefault {
-		_ = os.Remove(tlsPath)
-		return
-	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].safe < entries[j].safe })
-
-	defCrt, defKey := defaultCertFile, defaultKeyFile
-	if !hasDefault {
-		log.Printf("proximo watcher: no default certificate; the default store falls back to %s's", entries[0].safe)
-		defCrt, defKey = entries[0].safe+".crt", entries[0].safe+".key"
-	}
-	var b strings.Builder
-	b.WriteString("tls:\n")
-	b.WriteString("  stores:\n    default:\n      defaultCertificate:\n")
-	fmt.Fprintf(&b, "        certFile: %s\n", filepath.Join(certsDir, defCrt))
-	fmt.Fprintf(&b, "        keyFile: %s\n", filepath.Join(certsDir, defKey))
-	if len(entries) > 0 {
-		b.WriteString("  certificates:\n")
-	}
-	for _, rc := range entries {
-		fmt.Fprintf(&b, "    - certFile: %s\n", filepath.Join(certsDir, rc.safe+".crt"))
-		fmt.Fprintf(&b, "      keyFile: %s\n", filepath.Join(certsDir, rc.safe+".key"))
-		// SNI selects between a route's two leaves: the peer names are on this
-		// one only, never on the local CA's.
-		if peerActive[rc.safe] {
-			fmt.Fprintf(&b, "    - certFile: %s\n", filepath.Join(certsDir, rc.safe+peerCertSuffix))
-			fmt.Fprintf(&b, "      keyFile: %s\n", filepath.Join(certsDir, rc.safe+peerKeySuffix))
-		}
-	}
-	if err := writeFileIfChanged(tlsPath, []byte(b.String()), 0o644); err != nil {
-		log.Printf("proximo watcher: write tls config: %v", err)
-	}
-}
-
-// writeFileIfChanged writes data to path only when the current content differs.
-// The reconcile loop regenerates every dynamic-config file each pass (30s + on
-// Docker events); skipping no-op writes spares Traefik's file-provider watcher
-// spurious change events and config reloads. The write itself is atomic so the
-// file provider never reloads against a half-written router/TLS file.
-func writeFileIfChanged(path string, data []byte, perm os.FileMode) error {
-	if cur, err := os.ReadFile(path); err == nil && bytes.Equal(cur, data) {
-		return nil
-	}
-	return atomicWrite(path, data, perm)
-}
-
-// atomicWrite materializes data at path atomically: it writes a temp file in
-// path's own directory (so the rename stays on one filesystem), Syncs and Closes
-// it, Chmods to mode, then renames it over path. A concurrent reader (Traefik's
-// file provider) therefore only ever sees the old complete file or the new
-// complete file, never a torn write. The temp file is removed on any error,
-// leaving the original untouched. The "*.tmp-*" name matches cleanStrayTemps so a
-// temp stranded by a hard crash is swept on the next startup.
-func atomicWrite(path string, data []byte, mode os.FileMode) error {
-	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	committed := false
-	defer func() {
-		if !committed {
-			_ = f.Close()
-			_ = os.Remove(tmp)
-		}
-	}()
-
-	if _, err := f.Write(data); err != nil {
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	// os.CreateTemp makes the file 0600; Chmod sets the exact requested mode
-	// (0644 cert / 0600 key) regardless of the process umask.
-	if err := os.Chmod(tmp, mode); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
-	}
-	committed = true
-	return nil
-}
-
-// cleanStrayTemps removes leftover atomicWrite temp files. A crash mid-write can
-// strand a "*.tmp-*" file; Traefik ignores non-.crt/.yml files so a stray temp is
-// inert, but sweeping them keeps the dynamic dir tidy.
-func cleanStrayTemps(dirs ...string) {
-	for _, dir := range dirs {
-		matches, _ := filepath.Glob(filepath.Join(dir, "*.tmp-*"))
-		for _, p := range matches {
-			_ = os.Remove(p)
-		}
-	}
-}
-
 func findStackContainer(cs []container.Summary, role string) (id string, nets map[string]string) {
 	for _, c := range cs {
 		if c.Labels[RoleLabel] == role {
@@ -1544,10 +1113,10 @@ type routeResolution struct {
 // nativeHost is a host a traefik.* rule on container name matches.
 type nativeHost struct{ name, id, host string }
 
-// nativeCerts groups the native hosts by container, as the entries syncCerts
-// issues for: Traefik serves the rule, but only the watcher issues certificates.
-// Kept apart from the container's own route, whose hosts exclude them; the id
-// keeps the file name clear of that route's.
+// nativeCerts returns one certificate-only entry per container with native
+// hosts: Traefik serves those rules itself, but only proximo issues certificates.
+// The entry is separate from the container's own route, which does not list these
+// hosts, and is named after the container id so their files never clash.
 func nativeCerts(natives []nativeHost) []routedContainer {
 	var out []routedContainer
 	for _, n := range natives {
@@ -1889,11 +1458,6 @@ func short(id string) string {
 		return id[:12]
 	}
 	return id
-}
-
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
 }
 
 func getenv(key, def string) string {

@@ -35,15 +35,14 @@ func SystemTrusted(ctx context.Context) (bool, error) {
 	var trusted bool
 	err = platform.Dispatch(
 		func() error {
-			// -a -p prints every matching certificate as PEM, so the answer is
+			// Compared as certificates, so the answer is
 			// "this CA is trusted" rather than "something with this name is".
 			// The difference is a regenerated CA whose old namesake is still in
 			// the keychain: the browser rejects it, and a name match would call
 			// that trusted — the exact failure the check exists to catch.
 			// A non-zero exit means no match, which is the answer, not an error.
-			out, err := platform.OutputContext(ctx, "security", "find-certificate",
-				"-c", caCommonName, "-a", "-p", macSystemKeychain)
-			trusted = err == nil && bundleHas([]byte(out), ca.Raw)
+			out, err := keychainCAs(ctx)
+			trusted = err == nil && bundleHas(out, ca.Raw)
 			return nil
 		},
 		func() error {
@@ -56,6 +55,14 @@ func SystemTrusted(ctx context.Context) (bool, error) {
 		},
 	)
 	return trusted, err
+}
+
+// keychainCAs is every certificate in the macOS system keychain whose common name
+// contains the local CA's, as PEM.
+func keychainCAs(ctx context.Context) ([]byte, error) {
+	out, err := platform.OutputContext(ctx, "security", "find-certificate",
+		"-c", caCommonName, "-a", "-p", macSystemKeychain)
+	return []byte(out), err
 }
 
 // bundleHas reports whether a PEM bundle contains a certificate with exactly
