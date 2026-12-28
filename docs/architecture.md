@@ -33,6 +33,39 @@ page explains how the pieces fit together.
    TLS with a CA-signed certificate your system already trusts.
 3. Traefik matches the `Host` header to a router and forwards to your container
    over the Docker network the watcher attached it to.
+4. When the route is under [Inspection](observability.md#inspection--what-the-browser-saw),
+   Traefik forwards to the inspector instead. The inspector passes the request on
+   to your container and adds the reporting agent to an HTML response on its way
+   back.
+
+The same steps for an HTTP route:
+
+```mermaid
+sequenceDiagram
+    participant B as Browser
+    participant R as Host resolver
+    participant D as dns
+    participant T as Traefik
+    participant I as inspector
+    participant C as Project's container
+    B->>R: app.test?
+    R->>D: app.test? (127.0.0.1:5354/udp)
+    D-->>R: 127.0.0.1
+    R-->>B: 127.0.0.1
+    B->>T: TLS handshake for app.test (127.0.0.1:443)
+    T-->>B: certificate signed by the local CA
+    B->>T: request, Host: app.test
+    alt route under Inspection
+        T->>I: request, with the container's address
+        I->>C: request, Host: app.test
+        C-->>I: response
+        I-->>T: response, agent added to HTML
+    else any other route
+        T->>C: request, Host: app.test
+        C-->>T: response
+    end
+    T-->>B: response
+```
 
 ## The CLI is a one-shot orchestrator
 
@@ -64,7 +97,7 @@ services speaking a label contract it has never seen
 
 | Service | Image | Role |
 | --- | --- | --- |
-| **traefik** | `traefik:v3.7.x` (patch pinned in `internal/docker/assets/docker-compose.yml`) | Reverse proxy. Published on the loopback only ([ADR 0014](adr/0014-the-stack-listens-on-the-loopback.md)): terminates HTTPS on `127.0.0.1:443`, listens on `127.0.0.1:80` (no redirect by default — a host opts in with `proximo.redirect`), routes by `Host`. Two providers: the **Docker provider** (native `traefik.*` labels) and the **file provider** watching `/etc/traefik/dynamic`. Its built-in **dashboard** (`api.dashboard`, read-only — `api.insecure` stays off) is served at `https://traefik.<tld>`. |
+| **traefik** | `traefik:v3.8.x` (patch pinned in `internal/docker/assets/docker-compose.yml`) | Reverse proxy. Published on the loopback only ([ADR 0014](adr/0014-the-stack-listens-on-the-loopback.md)): terminates HTTPS on `127.0.0.1:443`, listens on `127.0.0.1:80` (no redirect by default — a host opts in with `proximo.redirect`), routes by `Host`. Two providers: the **Docker provider** (native `traefik.*` labels) and the **file provider** watching `/etc/traefik/dynamic`. Its built-in **dashboard** (`api.dashboard`, read-only — `api.insecure` stays off) is served at `https://traefik.<tld>`. |
 | **dns** | `proximo` (`dnsserver`) | Wildcard DNS server (`miekg/dns`). Answers `*.<tld>` → `127.0.0.1`, forwards everything else upstream. Published on `127.0.0.1:5354/udp`. |
 | **watcher** | `proximo` (`watcher`) | Reads container labels, writes Traefik dynamic config + per-container certificates, and attaches Traefik and the inspector to backend networks. Records [Incidents](observability.md#incidents--what-the-runtime-declared) from the Docker event stream and publishes them on a loopback-only read API for `proximo errors`. Keeps the [effective-route inventory](cli.md#proximo-config-inventory-dir) in `~/.proximo/data/inventory`. Mounts the Docker socket and the CA. |
 | **inspector** | `proximo` (`inspector`) | The [Inspection](observability.md#inspection--what-the-browser-saw) hop. In the request path only for containers labelled `proximo.inspect`; idle otherwise. Publishes a loopback-only read API for `proximo errors` and holds Exchanges in memory, never on disk. |
@@ -152,11 +185,9 @@ anything, and `proximo status` on the host cannot report it.
 
 What Traefik reads is written in one place, the **dynamic directory**
 (`internal/docker/dynamic.go`). The watcher hands it the plan and the peer
-material, and it makes the directory match: password hashes, router files,
-certificates, the TLS config that lists them, and the removal of what is no
-longer served, in the order that never points Traefik at a certificate already
-removed. A file whose content did not change is not written, so Traefik does not
-reload for nothing.
+material, and it makes the directory match, in the order that never points
+Traefik at a certificate already removed. A file whose content did not change is
+not written, so Traefik does not reload for nothing.
 
 The files are the only record of what was issued. At each reconcile a leaf is
 reissued when it does not load, does not name exactly the route's hosts, is not
@@ -173,9 +204,33 @@ one cannot be issued either, the first local leaf that loads, another route's, t
 The other routes are unaffected, and the next reconcile tries again. If the TLS
 config itself cannot be written, no certificate is removed until it can.
 
+```mermaid
+flowchart TD
+    event["Docker event"]
+    tick["Watcher start, then every 30s"]
+    incidents["Incident store"]
+    plan["Route plan, from the running containers"]
+    nets["Traefik and the inspector join the networks they need, leave the others"]
+    traefik["Traefik"]
+    event -->|"first"| incidents
+    event -->|"then, unless exec_*"| plan
+    tick --> plan
+    plan --> nets
+    nets --> dynamic
+    subgraph dynamic ["Dynamic directory"]
+        routers["Write router files, remove stale ones"]
+        certs["Issue certificates missing or not current"]
+        tls["Write the TLS config that lists them"]
+        stale["Remove stale certificates"]
+        routers --> certs --> tls --> stale
+    end
+    dynamic -.->|"router files and TLS config, reloaded on change"| traefik
+```
+
 Each reconcile:
 
-1. **Finds Traefik** (the container labeled `proximo.role=traefik`).
+1. **Finds Traefik** (the container labeled `proximo.role=traefik`), and stops
+   here when it is not running.
 2. **Selects routed containers** — opted in via `proximo.hosts` (and not
    `proximo.enable=false`), or via native `traefik.enable=true`. Stack
    containers (`proximo.role`) are never routed. Every rule about what a
@@ -185,28 +240,32 @@ Each reconcile:
 3. **Resolves the backend port** — `proximo.port` if set; otherwise the single
    exposed TCP port (auto-detected via `ContainerInspect`); ambiguous cases are
    skipped with a warning.
-4. **Attaches Traefik to backend networks** so it can reach the container by
-   name, and detaches from networks no longer needed.
-5. **Writes Traefik dynamic config** — one HTTP router + service file per
-   proximo-labeled container, targeting `http://<container-name>:<port>`. Stale
-   files are removed.
-6. **Issues per-container certificates** — reissuing those no longer current,
-   listing only pairs that load, and removing certs when a container stops being
-   routed.
+4. **Attaches Traefik to backend networks** so it can reach the containers, and
+   detaches it from networks no longer needed. The inspector gets the same, for
+   the containers labelled `proximo.inspect` only.
+5. **Writes Traefik dynamic config** — one router + service file per route,
+   targeting `<container-name>:<port>` for each Replica, or the inspector
+   when the route is under Inspection. Stale files are removed.
+6. **Issues the certificates**, then writes the TLS config that lists them, and
+   last removes those of containers no longer routed.
 
 The backend URL uses the **container name**, not its IP: once Traefik is on the
 container's network, Docker's embedded DNS resolves the name, and names survive
-restarts whereas IPs change.
+restarts whereas IPs change. The exception is a container only on Docker's
+default `bridge`, which has no such DNS: it is
+[reached by its address](routing.md#multiple-networks).
 
 The same event stream feeds one more thing. Every message is offered to the
-**Incident** store before the reconcile runs: an exit, a restart, an OOM kill or
-a transition to unhealthy, for any container proximo knows — routed, or carrying
-`proximo.transcript`. The store is here rather than in the inspector because the
-watcher is the only stack service holding both the Docker socket and the
-subscription, and the inspector deliberately has neither: it sits in the request
-path. It is memory only, capped per service and by age, and published on a
-loopback port for `proximo errors`. See
-[ADR 0007](adr/0007-proximo-remembers-what-the-runtime-declares.md).
+**Incident** store before the reconcile runs: it keeps a non-zero exit, an OOM
+kill, a restart, or a healthcheck that was passing and stopped, for any container
+proximo knows — routed, or carrying `proximo.transcript`. The store is here
+rather than in the inspector because the watcher is the only stack service
+holding both the Docker socket and the subscription, and the inspector
+deliberately has neither: it sits in the request path. It is memory only, capped
+per service and by age, and published on a loopback port for `proximo errors`.
+See [ADR 0007](adr/0007-proximo-remembers-what-the-runtime-declares.md), and
+[Transcripts](observability.md#transcripts--what-the-container-said) for how an
+Incident and an Exchange each fix the window of a Transcript, with a diagram.
 
 ### The dashboard self-route
 
@@ -237,6 +296,36 @@ See [Routing](routing.md) for the label contract that drives all of this.
 How a route labelled `proximo.share` reaches a colleague's browser — the how-to is
 [sharing.md](sharing.md), the label [routing.md](routing.md#proximoshare--share-a-route-with-colleagues).
 Every part of it is inert on a machine that has not opted in.
+
+The mesh routes a colleague's DNS query to the peer DNS service, which answers
+with this machine's mesh address. The peer relay accepts the connection on that
+address and copies it to Traefik, which serves the route as it does locally.
+
+```mermaid
+sequenceDiagram
+    participant B as Colleague's browser
+    participant R as Colleague's resolver
+    box This machine
+        participant D as peer-dns
+        participant P as peer-relay
+        participant T as Traefik
+        participant C as Project's container
+    end
+    B->>R: peer name?
+    R->>D: peer name? (mesh address, port 5354)
+    D-->>R: the mesh address
+    R-->>B: the mesh address
+    B->>P: TCP connection (mesh address, port 443)
+    P->>T: every byte copied, over the Stack network
+    Note over B,T: Everything below passes through peer-relay, unread
+    B->>T: TLS handshake for the peer name
+    T-->>B: peer leaf and Intermediate
+    B->>T: request, Host: the peer name
+    Note over T,C: By way of the inspector<br/>under Inspection
+    T->>C: request, Host: the peer name
+    C-->>T: response
+    T-->>B: response
+```
 
 ### The sharing states
 
@@ -342,11 +431,10 @@ inspected — and carries the **same middleware chain**. `Host` is never rewritt
   reconcile (`internal/docker/peer.go`). Without them the route
   stays local and fully working. A peer router served under an untrusted chain
   would warn exactly as an interception does.
-- **proximo does not know a mesh exists.** Traefik publishes `:443` on every
-  interface already, and the mesh client runs on the host beside the stack.
-  Docker Desktop's forwarder serves the mesh interface. proximo calls no mesh API,
-  discovers nothing and names no vendor: it is told a label, a suffix and an
-  address.
+- **proximo does not know a mesh exists.** The mesh client runs on the host
+  beside the stack, and [the peer relay](#the-peer-relay) is published on the
+  address it holds. proximo calls no mesh API, discovers nothing and names no
+  vendor: it is told a label, a suffix and an address.
 
 ### Peer certificates and the default certificate
 
