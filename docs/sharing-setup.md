@@ -66,7 +66,7 @@ On the colleague's machine:
 2. Install proximo ([Installation](installation.md#step-1--install-the-binary)).
    Docker is not needed to open other people's pages.
 3. On Linux, start the browser once and quit it, so it creates its certificate
-   store. `proximo trust` warns when it finds none.
+   store. `proximo trust` [warns when it finds none](cli.md#proximo-trust).
 4. Trust the team root, and check that the SHA-256 it prints is the published one:
 
    ```sh
@@ -171,11 +171,10 @@ its own section in [troubleshooting](troubleshooting.md#a-shared-link-does-not-r
 
 ## Stopping
 
-| To stop | Do |
-| --- | --- |
-| One page | Remove `proximo.share`. |
-| The whole machine, for a while | Bring the mesh client down. No colleague reaches the machine, whatever proximo does. |
-| The whole machine, for good | `proximo config unset machine`, then `proximo up`. The mesh operator removes its line from the map. |
-| A colleague | Remove them from the mesh. A certificate alone reaches nothing ([no revocation](sharing.md#the-team-root-and-the-intermediates)). |
+What a machine's owner does, for one route or the whole machine, is in
+[Stop sharing](sharing.md#stop-sharing). The team's side:
 
-With no peer value configured, proximo runs no peer path at all.
+- **A machine that stops for good**: the mesh operator removes its line from the
+  map.
+- **A colleague who leaves**: remove them from the mesh. A certificate alone reaches
+  nothing ([no revocation](sharing.md#the-team-root-and-the-intermediates)).
