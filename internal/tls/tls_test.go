@@ -7,6 +7,7 @@ import (
 	"crypto/rand"
 	"crypto/sha1"
 	"crypto/x509"
+	"crypto/x509/pkix"
 	"encoding/pem"
 	"errors"
 	"fmt"
@@ -138,9 +139,17 @@ func TestEnsureCAReplacesADamagedOne(t *testing.T) {
 		"certificate":      func() error { return garbage(certPath) },
 		"key":              func() error { return garbage(keyPath) },
 		"another CA's key": func() error { return otherKey(keyPath) },
+		"key missing":      func() error { return os.Remove(keyPath) },
+		"not a CA": func() error {
+			leaf := &x509.Certificate{Subject: pkix.Name{CommonName: "leaf"}, NotAfter: time.Now().Add(time.Hour)}
+			return issue(leaf, nil, nil, certPath, keyPath)
+		},
 	} {
 		if err := damage(); err != nil {
 			t.Fatal(err)
+		}
+		if err := CheckCA(); !errors.Is(err, ErrCADamaged) {
+			t.Errorf("%s: CheckCA = %v, want ErrCADamaged", name, err)
 		}
 		if _, _, err := EnsureCA(); err != nil {
 			t.Fatalf("%s: %v", name, err)

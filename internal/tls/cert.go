@@ -11,9 +11,11 @@ import (
 	"time"
 )
 
-// errCAMismatch reports a CA whose key is another certificate's: every leaf it
-// signed would be refused.
-var errCAMismatch = errors.New("the CA's key does not match its certificate")
+// A leaf signed by either of these would be refused.
+var (
+	errCAMismatch = errors.New("the CA's key does not match its certificate")
+	errNotACA     = errors.New("the CA's certificate may not sign others")
+)
 
 // LoadCA loads the CA certificate and private key from PEM files.
 func LoadCA(certPath, keyPath string) (*x509.Certificate, *ecdsa.PrivateKey, error) {
@@ -27,6 +29,9 @@ func LoadCA(certPath, keyPath string) (*x509.Certificate, *ecdsa.PrivateKey, err
 	}
 	if !key.PublicKey.Equal(cert.PublicKey) {
 		return nil, nil, errCAMismatch
+	}
+	if !cert.IsCA || cert.KeyUsage&x509.KeyUsageCertSign == 0 {
+		return nil, nil, errNotACA
 	}
 	return cert, key, nil
 }

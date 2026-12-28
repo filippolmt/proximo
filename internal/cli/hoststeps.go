@@ -24,6 +24,9 @@ type hostStep struct {
 	revertMsg string
 	apply     func() error
 	revert    func() error
+	// inPlace reports that the host already had what apply sets up, so a failed
+	// install leaves it: undoing it would break a working host. nil means never.
+	inPlace func() bool
 }
 
 // hostSteps is the single source of truth for the host mutations install
@@ -35,17 +38,27 @@ type hostStep struct {
 // records what it trusted in cfg, which install saves.
 func hostSteps(r platform.Runner, cfg *config.Config) []hostStep {
 	tld := cfg.TLD
+	hasCA := func() bool { return tls.CheckCA() == nil }
 	steps := []hostStep{
 		{
 			applyMsg: "==> Generating local CA",
 			apply:    func() error { _, _, err := tls.EnsureCA(); return err },
 			revert:   func() error { return tls.Purge() },
+			inPlace:  hasCA,
 		},
 		{
 			applyMsg:  fmt.Sprintf("==> Configuring host resolver for .%s", tld),
 			revertMsg: fmt.Sprintf("==> Removing host resolver for .%s", tld),
 			apply:     func() error { return dns.ConfigureResolver(r, tld) },
 			revert:    func() error { return dns.RemoveResolver(r, tld) },
+			inPlace: func() bool {
+				path, err := dns.ResolverPath(tld)
+				if err != nil {
+					return false
+				}
+				_, err = os.Stat(path)
+				return err == nil
+			},
 		},
 		{
 			// The trust banner is split across the system+NSS pair so it prints
@@ -54,6 +67,9 @@ func hostSteps(r platform.Runner, cfg *config.Config) []hostStep {
 			applyMsg: "==> Installing CA trust (system + NSS)",
 			apply:    func() error { return tls.InstallSystemTrust(r) },
 			revert:   func() error { return tls.RemoveSystemTrust(r) },
+			// Trusting a CA the host already had is worth keeping, trusted before
+			// or not.
+			inPlace: hasCA,
 		},
 		{
 			revertMsg: "==> Removing CA trust (system + NSS)",
@@ -94,17 +110,24 @@ func hostSteps(r platform.Runner, cfg *config.Config) []hostStep {
 }
 
 // applySteps applies steps in order, printing each applyMsg first. When a step
-// fails, the already-applied prefix is reverted in reverse (best-effort) so a
-// mid-install failure leaves the host in its pre-install state, and the original
-// error is returned.
+// fails, the already-applied prefix is reverted in reverse (best-effort), except
+// what the host had before, so a mid-install failure leaves the host in its
+// pre-install state, and the original error is returned.
 func applySteps(out io.Writer, steps []hostStep) error {
+	// Asked before anything is applied: a step may create what a later one asks for.
+	keep := make([]bool, len(steps))
+	for i, s := range steps {
+		keep[i] = s.inPlace != nil && s.inPlace()
+	}
 	for i, s := range steps {
 		if s.applyMsg != "" {
 			fmt.Fprintln(out, s.applyMsg)
 		}
 		if err := s.apply(); err != nil {
 			for j := i - 1; j >= 0; j-- {
-				_ = steps[j].revert()
+				if !keep[j] {
+					_ = steps[j].revert()
+				}
 			}
 			return err
 		}

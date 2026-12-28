@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -11,6 +12,7 @@ import (
 	"github.com/filippolmt/proximo/internal/dns"
 	"github.com/filippolmt/proximo/internal/docker"
 	"github.com/filippolmt/proximo/internal/skill"
+	"github.com/filippolmt/proximo/internal/tls"
 )
 
 // Check IDs. They are the vocabulary prerequisites are written in, so they are
@@ -59,6 +61,11 @@ func All(env Env) []Check {
 				}
 				if len(missing) > 0 {
 					return Failed("proximo install", "missing %s", strings.Join(missing, " and "))
+				}
+				// Here rather than in the trust Checks: their Remedy, proximo trust,
+				// refuses a damaged CA.
+				if err := env.CheckCA(); errors.Is(err, tls.ErrCADamaged) {
+					return Failed("proximo install", "%v", err)
 				}
 				return Passed("CA and host resolver are in place")
 			},

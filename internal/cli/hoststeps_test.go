@@ -187,3 +187,38 @@ func TestHostStepsTeamRootRevertFollowsWhatWasTrusted(t *testing.T) {
 		t.Errorf("calls = %v, want %v", *calls, want)
 	}
 }
+
+// What the host had before a failed install is not undone with it, judged before
+// the first step runs.
+func TestApplyStepsKeepsWhatWasInPlace(t *testing.T) {
+	r := &recordRunner{}
+	had, made, fails := recStep(r, "had", false), recStep(r, "made", false), recStep(r, "fails", true)
+	had.inPlace = func() bool { return true }
+	made.inPlace = func() bool { return slices.Contains(r.calls, "apply had") }
+	if err := applySteps(io.Discard, []hostStep{had, made, fails}); err == nil {
+		t.Fatal("want the failing step's error")
+	}
+	if want := []string{"apply had", "apply made", "apply fails", "revert made"}; !slices.Equal(r.calls, want) {
+		t.Errorf("calls = %v, want %v", r.calls, want)
+	}
+}
+
+// The CA steps count as in place exactly when a working CA is on disk.
+func TestHostStepsKeepAnExistingCA(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	cfg := config.Default()
+	steps := hostSteps(&recordRunner{}, &cfg)
+	for _, i := range []int{0, 2} {
+		if steps[i].inPlace() {
+			t.Errorf("step %d is in place with no CA", i)
+		}
+	}
+	if err := steps[0].apply(); err != nil {
+		t.Fatal(err)
+	}
+	for _, i := range []int{0, 2} {
+		if !steps[i].inPlace() {
+			t.Errorf("step %d is not in place with a CA", i)
+		}
+	}
+}

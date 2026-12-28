@@ -32,6 +32,8 @@ however healthy the stack is.
 proximo install
 ```
 
+The same failure says so when the CA is on disk but damaged; `install` replaces it.
+
 `proximo doctor` reports this as one failure and **skips** everything that
 depends on it, rather than repeating the same cause a dozen times. The
 pre-install checks still run, so a machine that is also missing Docker says so

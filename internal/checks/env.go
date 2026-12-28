@@ -60,6 +60,8 @@ type Env struct {
 	CertutilRemedy string
 
 	FileExists func(path string) bool
+	// CheckCA says what is wrong with the CA on disk (tls.CheckCA).
+	CheckCA func() error
 	// PortHeldBy says who holds a port on the loopback, and the container's name
 	// when one does.
 	PortHeldBy    func(ctx context.Context, port int, proto string) (PortHolder, string)
@@ -148,6 +150,7 @@ func DefaultEnv(tld string) (Env, error) {
 		ResolverRemedy:      dns.ResolverRemedy(),
 		CertutilRemedy:      tls.CertutilRemedy(),
 		FileExists:          fileExists,
+		CheckCA:             tls.CheckCA,
 		QueryLocal:          dns.QueryLocal,
 		SystemResolve:       dns.SystemResolves,
 		SystemTrusted:       tls.SystemTrusted,

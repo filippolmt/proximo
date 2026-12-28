@@ -53,9 +53,8 @@ func removeReplacedCAs(r platform.Runner, caPath string) {
 				return err
 			}
 			// A non-zero exit means no match.
-			out, _ := platform.OutputContext(context.Background(), "security", "find-certificate",
-				"-c", caCommonName, "-a", "-p", macSystemKeychain)
-			for _, fp := range replacedCAs([]byte(out), ca.Raw) {
+			out, _ := keychainCAs(context.Background())
+			for _, fp := range replacedCAs(out, ca.Raw) {
 				if err := r.Sudo("security", "delete-certificate", "-Z", fp, macSystemKeychain); err != nil {
 					fmt.Fprintf(os.Stderr, "proximo: warning: a previous local CA (SHA-1 %s) is still trusted: %v\n", fp, err)
 				}
@@ -67,7 +66,7 @@ func removeReplacedCAs(r platform.Runner, caPath string) {
 }
 
 // replacedCAs is the SHA-1 of every local CA in a PEM bundle other than current.
-// The common name is compared whole: find-certificate -c matches a substring.
+// The common name is compared whole: keychainCAs matches a substring.
 func replacedCAs(bundle, current []byte) []string {
 	var fps []string
 	for block, rest := pem.Decode(bundle); block != nil; block, rest = pem.Decode(rest) {
