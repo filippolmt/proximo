@@ -30,14 +30,6 @@ const (
 	peerKeyFile          = "machine-key.pem"
 )
 
-// peerCertSuffix names a shared container's peer leaf in the certs directory,
-// <safe>.peer.pem. It never matches a local <safe>.crt nor the local sweep's
-// *.crt glob, so the two leaves of one route have separate lifecycles.
-const (
-	peerCertSuffix = ".peer.pem"
-	peerKeySuffix  = ".peer-key.pem"
-)
-
 // PeerNames is what deriving a peer name needs: this machine's label and the
 // Peer suffix. The zero value derives nothing.
 type PeerNames struct {

@@ -97,7 +97,7 @@ func (d *fakeDaemon) pass(t *testing.T, w *Watcher, peer PeerNames) string {
 	for _, n := range d.networks {
 		fmt.Fprintln(&out, n)
 	}
-	err = filepath.WalkDir(w.dynamicDir, func(path string, e fs.DirEntry, err error) error {
+	err = filepath.WalkDir(w.dynamic.path, func(path string, e fs.DirEntry, err error) error {
 		if err != nil || e.IsDir() || strings.HasSuffix(path, ".key") || strings.HasSuffix(path, "-key.pem") {
 			return err
 		}
@@ -109,8 +109,8 @@ func (d *fakeDaemon) pass(t *testing.T, w *Watcher, peer PeerNames) string {
 			}
 			raw = []byte(fmt.Sprintln("names", cert.DNSNames))
 		}
-		name, _ := filepath.Rel(w.dynamicDir, path)
-		fmt.Fprintf(&out, "-- %s --\n%s", name, strings.ReplaceAll(string(raw), w.dynamicDir, "$DYNAMIC"))
+		name, _ := filepath.Rel(w.dynamic.path, path)
+		fmt.Fprintf(&out, "-- %s --\n%s", name, strings.ReplaceAll(string(raw), w.dynamic.path, "$DYNAMIC"))
 		return nil
 	})
 	if err != nil {
@@ -312,7 +312,7 @@ func TestRoutingDecisions(t *testing.T) {
 		app("plain", hosts, "plain.test", port, "80"),
 	}
 	t.Run("shared", func(t *testing.T) {
-		w, _ := peerWatcher(t)
+		w := peerWatcher(t)
 		d := startDaemon(t, w, nil, append(stackServices(), sharedApps...)...)
 		checkGolden(t, "shared", d.pass(t, w, PeerNames{Machine: "studio-01", Suffix: "mesh.internal"}))
 	})
@@ -327,7 +327,7 @@ func TestRoutingDecisions(t *testing.T) {
 // say nothing is served, while no network changes and the files of the last
 // pass that had one are left as they were.
 func TestRoutingDecisionsWhileTheStackIsDown(t *testing.T) {
-	w, _ := peerWatcher(t)
+	w := peerWatcher(t)
 	d := startDaemon(t, w, map[string][]string{"two-id": {"80/tcp", "81/tcp"}}, append(stackServices(),
 		app("shop/api-1", proximoHostsLabel, "api.test", proximoPortLabel, "80", proximoShareLabel, "true"))...)
 	peer := PeerNames{Machine: "studio-01", Suffix: "mesh.internal"}

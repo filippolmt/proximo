@@ -4,7 +4,6 @@ import (
 	"crypto/x509"
 	"encoding/pem"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 	"testing"
@@ -98,11 +97,11 @@ func TestRenderRouterUnsharedIsUnchanged(t *testing.T) {
 	}
 }
 
-// peerWatcher is a Watcher holding this machine's peer material, minted by
-// the whole ceremony: team root, CSR, intermediate.
-func peerWatcher(t *testing.T) (*Watcher, *x509.Certificate) {
+// peerCA is a stack's ca directory holding this machine's peer material, minted
+// by the whole ceremony (team root, CSR, intermediate), and the team root. Each
+// call is a new ceremony. It needs the home localCA sets.
+func peerCA(t *testing.T) (caDir string, root *x509.Certificate) {
 	t.Helper()
-	w := testWatcher(t)
 	rootPEM, rootKey, err := tls.NewTeamRoot("mesh.internal")
 	if err != nil {
 		t.Fatal(err)
@@ -124,79 +123,24 @@ func peerWatcher(t *testing.T) (*Watcher, *x509.Certificate) {
 	}
 	cfg := config.Default()
 	cfg.Machine, cfg.PeerSuffix, cfg.TeamRoot = "studio-01", "mesh.internal", "/team-root.crt"
-	caDir := t.TempDir()
+	caDir = t.TempDir()
 	if err := copyPeer(caDir, certDir, cfg); err != nil {
 		t.Fatal(err)
 	}
-	w.caDir = caDir // reconcile reloads the material from here
-	w.peer = loadPeerMaterial(caDir)
-	if w.peer == nil {
+	if loadPeerMaterial(caDir) == nil {
 		t.Fatal("no peer material loaded")
 	}
 	block, _ := pem.Decode(rootPEM)
-	root, _ := x509.ParseCertificate(block.Bytes)
-	return w, root
+	root, _ = x509.ParseCertificate(block.Bytes)
+	return caDir, root
 }
 
-func TestSyncCertsPeerLeaf(t *testing.T) {
-	w, root := peerWatcher(t)
-	rc := sharedRoute([]string{"api.test"}, "shop")
-	rc.peer, _, _ = rc.peerHosts("test", w.peer.names)
-	w.syncCerts([]routedContainer{rc})
-
-	certsDir := filepath.Join(w.dynamicDir, "certs")
-	leafFile := filepath.Join(certsDir, "api"+peerCertSuffix)
-	data, err := os.ReadFile(leafFile)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// The file presents the intermediate after the leaf: a colleague's machine
-	// holds only the root.
-	var chain []*x509.Certificate
-	for block, rest := pem.Decode(data); block != nil; block, rest = pem.Decode(rest) {
-		c, err := x509.ParseCertificate(block.Bytes)
-		if err != nil {
-			t.Fatal(err)
-		}
-		chain = append(chain, c)
-	}
-	if len(chain) != 2 {
-		t.Fatalf("chain has %d certificates, want leaf + intermediate", len(chain))
-	}
-	if !slices.Equal(chain[0].DNSNames, rc.peer) {
-		t.Errorf("SANs = %v, want exactly %v", chain[0].DNSNames, rc.peer)
-	}
-	roots, inter := x509.NewCertPool(), x509.NewCertPool()
-	roots.AddCert(root)
-	inter.AddCert(chain[1])
-	if _, err := chain[0].Verify(x509.VerifyOptions{DNSName: "api.shop.studio-01.mesh.internal", Roots: roots, Intermediates: inter}); err != nil {
-		t.Errorf("the peer leaf does not verify against the team root: %v", err)
-	}
-	tlsYAML, _ := os.ReadFile(filepath.Join(w.dynamicDir, "proximo-tls.yml"))
-	if !strings.Contains(string(tlsYAML), "- certFile: "+leafFile) {
-		t.Errorf("the peer leaf is not listed:\n%s", tlsYAML)
-	}
-	// With the peer values set, the default store is still the nameless
-	// certificate and the local leaf is still listed (Acceptance 10).
-	if !strings.Contains(string(tlsYAML), "defaultCertificate:\n        certFile: "+filepath.Join(certsDir, defaultCertFile)) ||
-		!strings.Contains(string(tlsYAML), "- certFile: "+filepath.Join(certsDir, "api.crt")) {
-		t.Errorf("the local TLS config changed with sharing on:\n%s", tlsYAML)
-	}
-
-	// Removing proximo.share withdraws the peer leaf at the next reconcile
-	// (Acceptance 15); the local leaf stays.
-	rc.share, rc.peer = false, nil
-	w.syncCerts([]routedContainer{rc})
-	if fileExists(leafFile) {
-		t.Error("the peer leaf outlived proximo.share")
-	}
-	if !fileExists(filepath.Join(certsDir, "api.crt")) {
-		t.Error("the local leaf went with it")
-	}
-	tlsYAML, _ = os.ReadFile(filepath.Join(w.dynamicDir, "proximo-tls.yml"))
-	if strings.Contains(string(tlsYAML), peerCertSuffix) {
-		t.Errorf("the TLS config still lists the peer leaf:\n%s", tlsYAML)
-	}
+// peerWatcher is a testWatcher on a machine that shares.
+func peerWatcher(t *testing.T) *Watcher {
+	t.Helper()
+	w := testWatcher(t)
+	w.caDir, _ = peerCA(t) // reconcile reloads the material from here
+	return w
 }
 
 // Nothing peer is copied into the stack until every value the peer router

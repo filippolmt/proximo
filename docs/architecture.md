@@ -146,8 +146,16 @@ status rows, networks to join and warnings out. Building a plan inspects each
 container at most once and changes nothing. The watcher applies it and logs its
 warnings; `proximo status` builds the same plan and prints its rows. One reason
 is known only while applying: when none of a route's `proximo.auth` passwords
-can be hashed, the watcher asks the plan to withhold the route before it writes
+can be hashed, publishing withholds the route from the plan before it writes
 anything, and `proximo status` on the host cannot report it.
+
+What Traefik reads is written in one place, the **dynamic directory**
+(`internal/docker/dynamic.go`). The watcher hands it the plan and the peer
+material, and it makes the directory match: password hashes, router files,
+certificates, the TLS config that lists them, and the removal of what is no
+longer served, in the order that never points Traefik at a certificate already
+removed. A file whose content did not change is not written, so Traefik does not
+reload for nothing.
 
 Each reconcile:
 
@@ -345,7 +353,7 @@ With `proximo.redirect` it gets the same redirect on `web`.
 | `internal/config/` | Persisted config (TLD, the peer-sharing values and their validation), per-user paths. |
 | `internal/dns/` | The wildcard DNS server + host-resolver wiring. |
 | `internal/tls/` | Local CA, leaf issuance, system + NSS trust; the team root as a second anchor, the machine key, its CSR and its intermediate (`intermediate.go`, `peer.go`). |
-| `internal/docker/` | Embedded stack (`assets/`), `compose` driver, the watcher, the route plan it shares with `proximo status` (`plan.go`), what a container's labels declare (`labels.go`), the native rules Traefik serves for a container and their blocking (`native.go`) and their validity (`rule.go`), the Incident store and its loopback read API. |
+| `internal/docker/` | Embedded stack (`assets/`), `compose` driver, the watcher, the route plan it shares with `proximo status` (`plan.go`), what a container's labels declare (`labels.go`), the dynamic directory Traefik reads (`dynamic.go`), the native rules Traefik serves for a container and their blocking (`native.go`) and their validity (`rule.go`), the Incident store and its loopback read API. |
 | `internal/observability/` | Opt-in observability: generated hub secret + env files, Beszel hub-client bootstrap. |
 | `internal/platform/` | OS / package-manager detection, privileged host ops. |
 | `internal/checks/` | The Check registry, the Report, and the host readings behind them (`proximo doctor`, and the pre-install subset `install`/`up` gate on). |

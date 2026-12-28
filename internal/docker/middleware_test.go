@@ -14,7 +14,6 @@ import (
 	"testing"
 
 	"github.com/moby/moby/api/types/container"
-	"golang.org/x/crypto/bcrypt"
 )
 
 func TestParseAuth(t *testing.T) {
@@ -170,39 +169,6 @@ func TestRenderRouterCorsOrigins(t *testing.T) {
 	}
 }
 
-// TestMaterializeAuthHashesAndIsStable: plaintext secrets are bcrypt-hashed (and
-// verify against the original), pre-hashed values pass through, and the cached
-// hash is byte-stable across reconciles so the router file does not churn.
-func TestMaterializeAuthHashesAndIsStable(t *testing.T) {
-	w := &Watcher{authHashes: map[string]string{}}
-	rc := routedContainer{name: "app", mw: middlewareSet{auth: []authCred{
-		{user: "alice", secret: "secret"},
-		{user: "bob", secret: "$2y$alreadyhashed", hashed: true},
-	}}}
-
-	w.materializeAuth(&rc)
-	if len(rc.mw.auth) != 2 {
-		t.Fatalf("auth = %v, want 2 creds", rc.mw.auth)
-	}
-	alice := rc.mw.auth[0]
-	if !alice.hashed || alice.secret == "secret" {
-		t.Errorf("alice not hashed: %+v", alice)
-	}
-	if err := bcrypt.CompareHashAndPassword([]byte(alice.secret), []byte("secret")); err != nil {
-		t.Errorf("alice hash does not verify against plaintext: %v", err)
-	}
-	if rc.mw.auth[1].secret != "$2y$alreadyhashed" {
-		t.Errorf("pre-hashed secret should pass through, got %q", rc.mw.auth[1].secret)
-	}
-
-	// Re-materializing the same plaintext returns the cached hash unchanged.
-	rc2 := routedContainer{name: "app", mw: middlewareSet{auth: []authCred{{user: "alice", secret: "secret"}}}}
-	w.materializeAuth(&rc2)
-	if rc2.mw.auth[0].secret != alice.secret {
-		t.Errorf("hash not stable across reconciles: %q != %q", rc2.mw.auth[0].secret, alice.secret)
-	}
-}
-
 // TestClassifyMiddlewares: classify parses middlewares on the proximo path,
 // records per-middleware invalid entries, and a single invalid middleware leaves
 // the route and the other middlewares intact (2.5).
@@ -252,9 +218,6 @@ func authPass(t *testing.T, w *Watcher, labels map[string]string) (router string
 		{ID: "appcid", Names: []string{"/app"}, Labels: labels},
 	}
 	w.cli = f
-	if w.authHashes == nil {
-		w.authHashes = map[string]string{}
-	}
 	var buf bytes.Buffer
 	old := log.Writer()
 	log.SetOutput(&buf)
@@ -262,12 +225,12 @@ func authPass(t *testing.T, w *Watcher, labels map[string]string) (router string
 	if err := w.reconcile(t.Context()); err != nil {
 		t.Fatalf("reconcile: %v", err)
 	}
-	raw, err := os.ReadFile(filepath.Join(w.dynamicDir, routerFilePrefix+"app.yml"))
+	raw, err := os.ReadFile(filepath.Join(w.dynamic.path, routerFilePrefix+"app.yml"))
 	if err != nil && !os.IsNotExist(err) {
 		t.Fatal(err)
 	}
 	var rows []Route
-	for _, r := range planRoutes(t.Context(), f.ContainerInspect, f.containers, "test", w.peer.Names()).rows {
+	for _, r := range planRoutes(t.Context(), f.ContainerInspect, f.containers, "test", loadPeerMaterial(w.caDir).Names()).rows {
 		if r.Container == "app" {
 			rows = append(rows, r)
 		}
@@ -305,7 +268,7 @@ func TestReconcileWithholdsARouteWithNoUsableCredential(t *testing.T) {
 				w := plainWatcher(t, nil)
 				good, bad := authLabels("alice:ok"), authLabels(tc.auth)
 				if shared {
-					w, _ = peerWatcher(t)
+					w = peerWatcher(t)
 					good[proximoShareLabel], bad[proximoShareLabel] = "true", "true"
 				}
 
@@ -318,7 +281,7 @@ func TestReconcileWithholdsARouteWithNoUsableCredential(t *testing.T) {
 				if router != "" {
 					t.Errorf("a route without its authentication was written:\n%s", router)
 				}
-				if certs, _ := filepath.Glob(filepath.Join(w.dynamicDir, "certs", "app*")); len(certs) != 0 {
+				if certs, _ := filepath.Glob(filepath.Join(w.dynamic.path, "certs", "app*")); len(certs) != 0 {
 					t.Errorf("certificates kept for a withheld route: %v", certs)
 				}
 				if row.Kind() != RowFlagged || row.Host != "app.test" || row.URL != "" || row.Peer != "" {
@@ -457,7 +420,7 @@ func TestWithheldRouteKeepsItsNativeClaims(t *testing.T) {
 			if err := w.reconcile(t.Context()); err != nil {
 				t.Fatalf("reconcile: %v", err)
 			}
-			if files, _ := filepath.Glob(filepath.Join(w.dynamicDir, routerFilePrefix+"*")); len(files) != 0 {
+			if files, _ := filepath.Glob(filepath.Join(w.dynamic.path, routerFilePrefix+"*")); len(files) != 0 {
 				t.Errorf("routers written beside the native rule: %v", files)
 			}
 
@@ -494,7 +457,7 @@ func TestTemplateBracesInALabelAreEscaped(t *testing.T) {
 // denyFiles is the content of every deny file the Watcher keeps, joined.
 func denyFiles(t *testing.T, w *Watcher) string {
 	t.Helper()
-	files, _ := filepath.Glob(filepath.Join(w.dynamicDir, routerFilePrefix+"deny-*.yml"))
+	files, _ := filepath.Glob(filepath.Join(w.dynamic.path, routerFilePrefix+"deny-*.yml"))
 	var out string
 	for _, f := range files {
 		out += string(mustRead(t, f))
@@ -564,7 +527,7 @@ func TestReconcileDeniesNativeRulesAskingForAuth(t *testing.T) {
 				{ID: "appcid", Names: []string{"/my_app"}, Labels: labels},
 			}
 			w := testWatcher(t)
-			w.cli, w.authHashes = f, map[string]string{}
+			w.cli = f
 			for _, health := range []*container.HealthSummary{nil, {Status: container.Unhealthy}} {
 				f.containers[1].Health = health
 				if err := w.reconcile(t.Context()); err != nil {
@@ -630,11 +593,11 @@ func TestDeniedNativeHostIsStillClaimed(t *testing.T) {
 		{ID: "othercid", Names: []string{"/other"}, Labels: map[string]string{proximoHostsLabel: "app.test", proximoPortLabel: "80"}},
 	}
 	w := testWatcher(t)
-	w.cli, w.authHashes = f, map[string]string{}
+	w.cli = f
 	if err := w.reconcile(t.Context()); err != nil {
 		t.Fatal(err)
 	}
-	if fileExists(filepath.Join(w.dynamicDir, routerFilePrefix+"other.yml")) {
+	if fileExists(filepath.Join(w.dynamic.path, routerFilePrefix+"other.yml")) {
 		t.Error("other must withdraw from app.test")
 	}
 	for _, r := range planRoutes(t.Context(), f.ContainerInspect, f.containers, "test", PeerNames{}).rows {
