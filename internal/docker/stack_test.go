@@ -207,7 +207,7 @@ func TestConvergeRunsCommandSequence(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			c := &recordComposer{}
-			if err := convergeWith(c, "test", "", ConvergeOpts{Force: tc.force, Image: tc.image}); err != nil {
+			if err := convergeWith(c, fakeStackReader{}, "test", "", ConvergeOpts{Force: tc.force, Image: tc.image}); err != nil {
 				t.Fatalf("convergeWith: %v", err)
 			}
 			want := composeConvergeCmds(tc.image, tc.force)
@@ -236,7 +236,7 @@ func TestConvergeWritesImageEnv(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			t.Setenv("PROXIMO_SRC", tc.src)
-			if err := convergeWith(&recordComposer{}, "test", "", ConvergeOpts{Image: tc.give}); err != nil {
+			if err := convergeWith(&recordComposer{}, fakeStackReader{}, "test", "", ConvergeOpts{Image: tc.give}); err != nil {
 				t.Fatalf("convergeWith: %v", err)
 			}
 			got, err := EnvImage()
@@ -553,7 +553,7 @@ func TestObservabilityConvergeSequence(t *testing.T) {
 		bootstrapAt = len(c.cmds)
 		return nil
 	}
-	if err := convergeObservabilityWith(c, "test", "", ConvergeOpts{}, bootstrap); err != nil {
+	if err := convergeObservabilityWith(c, fakeStackReader{}, "test", "", ConvergeOpts{}, bootstrap); err != nil {
 		t.Fatalf("convergeObservabilityWith: %v", err)
 	}
 
@@ -744,11 +744,8 @@ func TestConvergeRemedyOnFailedPull(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			t.Setenv("PROXIMO_SRC", "")
-			orig := imagePresent
-			imagePresent = func(string) bool { return tc.present }
-			t.Cleanup(func() { imagePresent = orig })
 
-			err := convergeWith(errComposer{}, "test", "", ConvergeOpts{Image: tc.image})
+			err := convergeWith(errComposer{}, fakeStackReader{noImage: !tc.present}, "test", "", ConvergeOpts{Image: tc.image})
 			if err == nil {
 				t.Fatal("convergeWith on a failing composer returned nil")
 			}

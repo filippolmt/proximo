@@ -104,7 +104,7 @@ func TestConvergeStartsPeerDNSApart(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	savePeerDNSConfig(t)
 	c := &failingComposer{failOn: "peer-dns"}
-	if err := convergeWith(c, "test", "", ConvergeOpts{Image: "ghcr.io/filippolmt/proximo:v0.1.0"}); err != nil {
+	if err := convergeWith(c, fakeStackReader{}, "test", "", ConvergeOpts{Image: "ghcr.io/filippolmt/proximo:v0.1.0"}); err != nil {
 		t.Fatalf("a peer DNS failure failed the converge: %v", err)
 	}
 	want := append(composeConvergeCmds("ghcr.io/filippolmt/proximo:v0.1.0", false), peerUpCmd)
@@ -117,7 +117,7 @@ func TestConvergeWithoutPeerDNSIsToday(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	c := &recordComposer{}
-	if err := convergeWith(c, "test", "", ConvergeOpts{Image: "ghcr.io/filippolmt/proximo:v0.1.0"}); err != nil {
+	if err := convergeWith(c, fakeStackReader{}, "test", "", ConvergeOpts{Image: "ghcr.io/filippolmt/proximo:v0.1.0"}); err != nil {
 		t.Fatal(err)
 	}
 	if want := composeConvergeCmds("ghcr.io/filippolmt/proximo:v0.1.0", false); !slices.EqualFunc(c.cmds, want, slices.Equal[[]string]) {
@@ -183,7 +183,7 @@ func TestConvergeRemovesAStalePeerDNS(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	savePeerDNSConfig(t)
 	img := "ghcr.io/filippolmt/proximo:v0.1.0"
-	if err := convergeWith(&recordComposer{}, "test", "", ConvergeOpts{Image: img}); err != nil {
+	if err := convergeWith(&recordComposer{}, fakeStackReader{}, "test", "", ConvergeOpts{Image: img}); err != nil {
 		t.Fatal(err)
 	}
 	cfg, _ := config.Load()
@@ -192,7 +192,7 @@ func TestConvergeRemovesAStalePeerDNS(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &recordComposer{}
-	if err := convergeWith(c, "test", "", ConvergeOpts{Image: img}); err != nil {
+	if err := convergeWith(c, fakeStackReader{}, "test", "", ConvergeOpts{Image: img}); err != nil {
 		t.Fatal(err)
 	}
 	want := append([][]string{peerRemoveCmd(peerRoles)}, composeConvergeCmds(img, false)...)
@@ -201,7 +201,7 @@ func TestConvergeRemovesAStalePeerDNS(t *testing.T) {
 	}
 	// Once gone, nothing more runs.
 	c = &recordComposer{}
-	if err := convergeWith(c, "test", "", ConvergeOpts{Image: img}); err != nil {
+	if err := convergeWith(c, fakeStackReader{}, "test", "", ConvergeOpts{Image: img}); err != nil {
 		t.Fatal(err)
 	}
 	if want := composeConvergeCmds(img, false); !slices.EqualFunc(c.cmds, want, slices.Equal[[]string]) {
@@ -241,17 +241,14 @@ func TestConvergeSaysWhenItLeavesTheWildcard(t *testing.T) {
 	for _, was := range []bool{true, false} {
 		t.Setenv("HOME", t.TempDir())
 		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-		orig := onEveryInterface
-		onEveryInterface = func() bool { return was }
 		r, w, err := os.Pipe()
 		if err != nil {
 			t.Fatal(err)
 		}
 		stderr := os.Stderr
 		os.Stderr = w
-		err = convergeWith(&recordComposer{}, "test", "", ConvergeOpts{Image: "ghcr.io/filippolmt/proximo:v0.1.0"})
+		err = convergeWith(&recordComposer{}, fakeStackReader{everywhere: was}, "test", "", ConvergeOpts{Image: "ghcr.io/filippolmt/proximo:v0.1.0"})
 		os.Stderr = stderr
-		onEveryInterface = orig
 		w.Close()
 		out, _ := io.ReadAll(r)
 		if err != nil {
@@ -271,7 +268,7 @@ func TestConvergeRemovesOnlyThePeerServicesTheFileDefines(t *testing.T) {
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	savePeerDNSConfig(t)
 	img := "ghcr.io/filippolmt/proximo:v0.1.0"
-	if err := convergeWith(&recordComposer{}, "test", "", ConvergeOpts{Image: img}); err != nil {
+	if err := convergeWith(&recordComposer{}, fakeStackReader{}, "test", "", ConvergeOpts{Image: img}); err != nil {
 		t.Fatal(err)
 	}
 	stack, err := StackDir()
@@ -293,7 +290,7 @@ func TestConvergeRemovesOnlyThePeerServicesTheFileDefines(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &recordComposer{}
-	if err := convergeWith(c, "test", "", ConvergeOpts{Image: img}); err != nil {
+	if err := convergeWith(c, fakeStackReader{}, "test", "", ConvergeOpts{Image: img}); err != nil {
 		t.Fatal(err)
 	}
 	if len(c.cmds) == 0 || !slices.Equal(c.cmds[0], peerRemoveCmd([]string{peerDNSRole})) {

@@ -405,14 +405,14 @@ func (o ConvergeOpts) EffectiveImage() string {
 // up`, `install`, and `proximo update`, so "update now" and "update on next
 // start" cannot drift.
 func Converge(tld, certDir string, opts ConvergeOpts) error {
-	return convergeWith(defaultComposer, tld, certDir, opts)
+	return convergeWith(defaultComposer, dockerStackReader{}, tld, certDir, opts)
 }
 
-// convergeWith is Converge with the Composer injected, so a fake composer can
-// assert the issued command sequence for mobile/immutable refs and Force
-// without Docker.
-func convergeWith(c Composer, tld, certDir string, opts ConvergeOpts) error {
-	_, err := convergeCore(c, tld, certDir, opts)
+// convergeWith is Converge with the Composer and the stackReader injected, so
+// fakes can assert the issued command sequence for mobile/immutable refs and
+// Force without Docker.
+func convergeWith(c Composer, r stackReader, tld, certDir string, opts ConvergeOpts) error {
+	_, err := convergeCore(c, r, tld, certDir, opts)
 	return err
 }
 
@@ -424,7 +424,7 @@ func convergeWith(c Composer, tld, certDir string, opts ConvergeOpts) error {
 // image has nothing to do with them failing. The one exception is a converge
 // that recreates the Stack network: its down removed the observability
 // services, so it brings back the ones that were running, best-effort.
-func convergeCore(c Composer, tld, certDir string, opts ConvergeOpts) (string, error) {
+func convergeCore(c Composer, r stackReader, tld, certDir string, opts ConvergeOpts) (string, error) {
 	image := opts.EffectiveImage()
 	cfg, err := config.Load()
 	if err != nil {
@@ -451,9 +451,9 @@ func convergeCore(c Composer, tld, certDir string, opts ConvergeOpts) (string, e
 	}
 	// Asked before the converge recreates Traefik on the loopback, so the one
 	// converge that narrows a stack published on every interface says so.
-	wasEverywhere := onEveryInterface()
-	run := coreRun{c: c, tld: tld, certDir: certDir, image: image, force: opts.Force}
-	old, obs, err := leaveSubnet(c, defaultStackReader, cfg.Subnet)
+	wasEverywhere := r.OnEveryInterface()
+	run := coreRun{c: c, stack: r, tld: tld, certDir: certDir, image: image, force: opts.Force}
+	old, obs, err := leaveSubnet(c, r, cfg.Subnet)
 	var dir string
 	if err == nil {
 		dir, err = run.onto(cfg)
@@ -517,6 +517,7 @@ func leaveSubnet(c Composer, r stackReader, want string) (old string, obs bool, 
 // it converges onto.
 type coreRun struct {
 	c                   Composer
+	stack               stackReader
 	tld, certDir, image string
 	force               bool
 }
@@ -535,7 +536,7 @@ func (r coreRun) onto(cfg config.Config) (string, error) {
 	}
 	for _, args := range composeConvergeCmds(r.image, r.force) {
 		if err := r.c.Compose(dir, args...); err != nil {
-			return "", remedyFor(r.image, err)
+			return "", remedyFor(r.stack, r.image, err)
 		}
 	}
 	return dir, nil
@@ -551,7 +552,7 @@ func (r coreRun) onto(cfg config.Config) (string, error) {
 // that could not be written is no network problem and would fail the rollback
 // too, so either keeps its own error and Remedy.
 func (r coreRun) rollBack(cfg config.Config, old string, moveErr error) (string, error) {
-	if errors.As(moveErr, new(materializeError)) || imageMissing(r.image) {
+	if errors.As(moveErr, new(materializeError)) || imageMissing(r.stack, r.image) {
 		return "", moveErr
 	}
 	want := cfg.Subnet
@@ -567,16 +568,6 @@ func (r coreRun) rollBack(cfg config.Config, old string, moveErr error) (string,
 // a daemon that does not answer costs the notice or the network move, never
 // the converge.
 const stackQueryTimeout = 5 * time.Second
-
-// onEveryInterface reports whether the running stack publishes routed
-// traffic on an unspecified address. A var so converge is testable without
-// Docker; no stack, or no Docker, is false.
-var onEveryInterface = func() bool {
-	ctx, cancel := context.WithTimeout(context.Background(), stackQueryTimeout)
-	defer cancel()
-	info, err := StackStatus(ctx)
-	return err == nil && info.OnEveryInterface()
-}
 
 // stackNetwork is the Compose name of the Stack network.
 const stackNetwork = stackProject + "_default"
@@ -609,15 +600,19 @@ func StackSubnet(ctx context.Context) (string, error) {
 	return "", nil
 }
 
-// stackReader reads what a converge must know about the running stack before
-// it takes it down: the Stack network's actual IPv4 subnet ("" when the
-// network does not exist) and whether the observability services run. Only
-// the IPv4 IPAM config is read: an IPv6 one the daemon adds is not part of the
-// decision (docs/adr/0009). Like Composer it is bound only for execution, so
-// the move-and-rollback logic is testable with a fake.
+// stackReader is every host reading a converge needs from Docker. Like Composer
+// it is bound only for execution, so the converge logic is testable with a fake.
 type stackReader interface {
+	// Subnet is the Stack network's actual IPv4 subnet, "" when the network
+	// does not exist. An IPv6 one the daemon adds is not part of the decision
+	// (docs/adr/0009).
 	Subnet() (string, error)
 	ObservabilityRunning() (bool, error)
+	// OnEveryInterface reports whether the running stack publishes routed
+	// traffic on an unspecified address; no stack, or no Docker, is false.
+	OnEveryInterface() bool
+	// ImagePresent reports whether the image is already on the host.
+	ImagePresent(ref string) bool
 }
 
 // dockerStackReader is the production stackReader: it asks the Docker API.
@@ -648,20 +643,22 @@ func (dockerStackReader) ObservabilityRunning() (bool, error) {
 	}), nil
 }
 
-// defaultStackReader is the stackReader converges use; tests swap it.
-var defaultStackReader stackReader = dockerStackReader{}
+func (dockerStackReader) OnEveryInterface() bool {
+	ctx, cancel := context.WithTimeout(context.Background(), stackQueryTimeout)
+	defer cancel()
+	info, err := StackStatus(ctx)
+	return err == nil && info.OnEveryInterface()
+}
 
-// imagePresent reports whether the image is already on the host. A var so the
-// remedy path is testable without Docker.
-var imagePresent = func(ref string) bool {
+func (dockerStackReader) ImagePresent(ref string) bool {
 	return exec.Command("docker", "image", "inspect", ref).Run() == nil
 }
 
 // imageMissing reports whether a published stack image is absent from the
 // host: the state a failed pull leaves behind. A local build is never missing
 // in that sense.
-func imageMissing(image string) bool {
-	return image != devImage && !imagePresent(image)
+func imageMissing(r stackReader, image string) bool {
+	return image != devImage && !r.ImagePresent(image)
 }
 
 // remedyFor adds an actionable next step to a failed converge when the stack
@@ -676,8 +673,8 @@ func imageMissing(image string) bool {
 // retries on a path that needs the same network, so it usually fails twice and
 // ten times slower — and in the rare case it succeeds it leaves the developer
 // running an image nobody else has, without knowing.
-func remedyFor(image string, err error) error {
-	if !imageMissing(image) {
+func remedyFor(r stackReader, image string, err error) error {
+	if !imageMissing(r, image) {
 		return err
 	}
 	return fmt.Errorf("%w\n\nthe stack image %s is not on this host.\nRemedy: docker pull %s",
@@ -691,15 +688,15 @@ func remedyFor(image string, err error) error {
 // agent after the bootstrap guarantees it never starts without its hub
 // credentials (design D4). bootstrap may be nil (e.g. in tests).
 func ConvergeObservability(tld, certDir string, opts ConvergeOpts, bootstrap func(stackDir string) error) error {
-	return convergeObservabilityWith(defaultComposer, tld, certDir, opts, bootstrap)
+	return convergeObservabilityWith(defaultComposer, dockerStackReader{}, tld, certDir, opts, bootstrap)
 }
 
-// convergeObservabilityWith is ConvergeObservability with the Composer injected
-// so a fake composer can assert the staged command sequence without Docker. The
-// default `up` carries no --profile flag (core only); only the hub and agent
-// bring-ups activate the observability profile.
-func convergeObservabilityWith(c Composer, tld, certDir string, opts ConvergeOpts, bootstrap func(stackDir string) error) error {
-	dir, err := convergeCore(c, tld, certDir, opts)
+// convergeObservabilityWith is ConvergeObservability with the Composer and the
+// stackReader injected, so fakes can assert the staged command sequence without
+// Docker. The default `up` carries no --profile flag (core only); only the hub
+// and agent bring-ups activate the observability profile.
+func convergeObservabilityWith(c Composer, r stackReader, tld, certDir string, opts ConvergeOpts, bootstrap func(stackDir string) error) error {
+	dir, err := convergeCore(c, r, tld, certDir, opts)
 	if err != nil {
 		return err
 	}

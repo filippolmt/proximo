@@ -2,6 +2,8 @@ package docker
 
 import (
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -13,27 +15,31 @@ import (
 
 const testImage = "ghcr.io/filippolmt/proximo:v0.1.0"
 
-// stubStack fixes what converge reads about the running stack before it
+// stubStack points the config and the materialized stack at temporary
+// directories and returns what converge reads about the running stack before it
 // rewrites it: the Stack network's actual subnet ("" when it does not exist)
 // and whether the observability services are running.
-func stubStack(t *testing.T, subnet string, obs bool) {
+func stubStack(t *testing.T, subnet string, obs bool) fakeStackReader {
 	t.Helper()
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-	origReader, origImage := defaultStackReader, imagePresent
-	defaultStackReader = fakeStackReader{subnet: subnet, obs: obs}
-	imagePresent = func(string) bool { return true }
-	t.Cleanup(func() { defaultStackReader, imagePresent = origReader, origImage })
+	return fakeStackReader{subnet: subnet, obs: obs}
 }
 
+// fakeStackReader answers a converge's host readings. The zero value is a host
+// with the stack image and no running stack.
 type fakeStackReader struct {
-	subnet string
-	obs    bool
-	obsErr error
+	subnet     string
+	obs        bool
+	obsErr     error
+	everywhere bool
+	noImage    bool
 }
 
 func (f fakeStackReader) Subnet() (string, error)             { return f.subnet, nil }
 func (f fakeStackReader) ObservabilityRunning() (bool, error) { return f.obs, f.obsErr }
+func (f fakeStackReader) OnEveryInterface() bool              { return f.everywhere }
+func (f fakeStackReader) ImagePresent(string) bool            { return !f.noImage }
 
 // countUps counts the `up` commands a converge ran.
 func countUps(cmds [][]string) int {
@@ -44,6 +50,27 @@ func countUps(cmds [][]string) int {
 		}
 	}
 	return n
+}
+
+// A test's result must not depend on the developer's running stack: whatever a
+// converge asks about the host, it asks the injected reader, never the daemon.
+func TestConvergeAsksTheDaemonNothing(t *testing.T) {
+	stack := stubStack(t, "172.18.0.0/16", true)
+	daemon := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		t.Errorf("converge asked the Docker daemon %s %s", r.Method, r.URL.Path)
+	}))
+	defer daemon.Close()
+	t.Setenv("DOCKER_HOST", "tcp://"+daemon.Listener.Addr().String())
+	if _, err := Materialize("test", "", testImage); err != nil {
+		t.Fatal(err)
+	}
+	// One failed up reaches every reading: ports, subnet, observability, image.
+	if err := convergeWith(&failingUps{n: 1}, stack, "test", "", ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"}); err == nil {
+		t.Fatal("converge onto a refused subnet succeeded")
+	}
+	if err := convergeObservabilityWith(&recordComposer{}, stack, "test", "", ConvergeOpts{Image: testImage}, nil); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // failingDown is a recordComposer whose `down` fails, leaving the stack
@@ -109,15 +136,15 @@ func TestComposeDeclaresTheStackSubnet(t *testing.T) {
 }
 
 func TestConvergeWritesTheConfiguredSubnet(t *testing.T) {
-	stubStack(t, "", false)
-	if err := convergeWith(&recordComposer{}, "test", "", ConvergeOpts{Image: testImage}); err != nil {
+	stack := stubStack(t, "", false)
+	if err := convergeWith(&recordComposer{}, stack, "test", "", ConvergeOpts{Image: testImage}); err != nil {
 		t.Fatal(err)
 	}
 	if got := envSubnet(t); got != config.DefaultSubnet {
 		t.Errorf("PROXIMO_SUBNET = %q, want the default %s", got, config.DefaultSubnet)
 	}
 	// An explicit subnet wins over the configured one, and is not persisted.
-	if err := convergeWith(&recordComposer{}, "test", "", ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"}); err != nil {
+	if err := convergeWith(&recordComposer{}, stack, "test", "", ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := envSubnet(t); got != "10.9.0.0/24" {
@@ -130,12 +157,12 @@ func TestConvergeWritesTheConfiguredSubnet(t *testing.T) {
 
 func TestConvergeKeepsAMatchingOrAbsentNetwork(t *testing.T) {
 	for _, actual := range []string{"", config.DefaultSubnet} {
-		stubStack(t, actual, false)
+		stack := stubStack(t, actual, false)
 		if _, err := Materialize("test", "", testImage); err != nil {
 			t.Fatal(err)
 		}
 		c := &recordComposer{}
-		if err := convergeWith(c, "test", "", ConvergeOpts{Image: testImage}); err != nil {
+		if err := convergeWith(c, stack, "test", "", ConvergeOpts{Image: testImage}); err != nil {
 			t.Fatal(err)
 		}
 		if hasDown(c.cmds) {
@@ -145,12 +172,12 @@ func TestConvergeKeepsAMatchingOrAbsentNetwork(t *testing.T) {
 }
 
 func TestConvergeRecreatesAnInheritedNetwork(t *testing.T) {
-	stubStack(t, "172.18.0.0/16", false)
+	stack := stubStack(t, "172.18.0.0/16", false)
 	if _, err := Materialize("test", "", testImage); err != nil {
 		t.Fatal(err)
 	}
 	c := &recordComposer{}
-	if err := convergeWith(c, "test", "", ConvergeOpts{Image: testImage}); err != nil {
+	if err := convergeWith(c, stack, "test", "", ConvergeOpts{Image: testImage}); err != nil {
 		t.Fatal(err)
 	}
 	// Every profile, or a running profile service keeps Compose from
@@ -164,12 +191,12 @@ func TestConvergeRecreatesAnInheritedNetwork(t *testing.T) {
 }
 
 func TestConvergeRestoresObservabilityAfterARecreate(t *testing.T) {
-	stubStack(t, "172.18.0.0/16", true)
+	stack := stubStack(t, "172.18.0.0/16", true)
 	if _, err := Materialize("test", "", testImage); err != nil {
 		t.Fatal(err)
 	}
 	c := &recordComposer{}
-	if err := convergeWith(c, "test", "", ConvergeOpts{Image: testImage}); err != nil {
+	if err := convergeWith(c, stack, "test", "", ConvergeOpts{Image: testImage}); err != nil {
 		t.Fatal(err)
 	}
 	if last := c.cmds[len(c.cmds)-1]; !slices.Equal(last, []string{"--profile", observabilityProfile, "up", "-d"}) {
@@ -177,9 +204,9 @@ func TestConvergeRestoresObservabilityAfterARecreate(t *testing.T) {
 	}
 
 	// Without a recreate, a running observability profile is left alone.
-	stubStack(t, config.DefaultSubnet, true)
+	stack = stubStack(t, config.DefaultSubnet, true)
 	c = &recordComposer{}
-	if err := convergeWith(c, "test", "", ConvergeOpts{Image: testImage}); err != nil {
+	if err := convergeWith(c, stack, "test", "", ConvergeOpts{Image: testImage}); err != nil {
 		t.Fatal(err)
 	}
 	if slices.ContainsFunc(c.cmds, func(a []string) bool { return slices.Contains(a, observabilityProfile) }) {
@@ -188,12 +215,12 @@ func TestConvergeRestoresObservabilityAfterARecreate(t *testing.T) {
 }
 
 func TestConvergeRollsBackANetworkDockerRefuses(t *testing.T) {
-	stubStack(t, "172.18.0.0/16", false)
+	stack := stubStack(t, "172.18.0.0/16", false)
 	if _, err := Materialize("test", "", testImage); err != nil {
 		t.Fatal(err)
 	}
 	c := &failingUps{n: 1}
-	err := convergeWith(c, "test", "", ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"})
+	err := convergeWith(c, stack, "test", "", ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"})
 	if err == nil {
 		t.Fatal("converge onto a refused subnet succeeded")
 	}
@@ -213,11 +240,11 @@ func TestConvergeRollsBackANetworkDockerRefuses(t *testing.T) {
 }
 
 func TestConvergeReportsAFailedRollback(t *testing.T) {
-	stubStack(t, "172.18.0.0/16", false)
+	stack := stubStack(t, "172.18.0.0/16", false)
 	if _, err := Materialize("test", "", testImage); err != nil {
 		t.Fatal(err)
 	}
-	err := convergeWith(&failingUps{n: 2}, "test", "", ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"})
+	err := convergeWith(&failingUps{n: 2}, stack, "test", "", ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"})
 	if err == nil {
 		t.Fatal("converge with a failed rollback succeeded")
 	}
@@ -235,12 +262,12 @@ func TestConvergeReportsAFailedRollback(t *testing.T) {
 // that still exist: a rollback that succeeds must bring them back like any
 // converge that moved the network.
 func TestARolledBackStackGetsObservabilityBack(t *testing.T) {
-	stubStack(t, "172.18.0.0/16", true)
+	stack := stubStack(t, "172.18.0.0/16", true)
 	if _, err := Materialize("test", "", testImage); err != nil {
 		t.Fatal(err)
 	}
 	c := &failingUps{n: 1}
-	if err := convergeWith(c, "test", "", ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"}); err == nil {
+	if err := convergeWith(c, stack, "test", "", ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"}); err == nil {
 		t.Fatal("converge onto a refused subnet succeeded")
 	}
 	if last := c.cmds[len(c.cmds)-1]; !slices.Equal(last, []string{"--profile", observabilityProfile, "up", "-d"}) {
@@ -251,11 +278,11 @@ func TestARolledBackStackGetsObservabilityBack(t *testing.T) {
 // A down that fails leaves the stack half-removed: it is converged back onto
 // the subnet it had, not left that way.
 func TestAFailedDownIsRolledBack(t *testing.T) {
-	stubStack(t, "172.18.0.0/16", false)
+	stack := stubStack(t, "172.18.0.0/16", false)
 	if _, err := Materialize("test", "", testImage); err != nil {
 		t.Fatal(err)
 	}
-	err := convergeWith(&failingDown{}, "test", "", ConvergeOpts{Image: testImage})
+	err := convergeWith(&failingDown{}, stack, "test", "", ConvergeOpts{Image: testImage})
 	if err == nil || !strings.Contains(err.Error(), "it is back on 172.18.0.0/16") {
 		t.Fatalf("converge after a failed down = %v, want it back on the old subnet", err)
 	}
@@ -267,13 +294,13 @@ func TestAFailedDownIsRolledBack(t *testing.T) {
 // A missing stack image is no network problem: the rollback would fail the
 // same way, and the pull Remedy is the one that cures it.
 func TestAMissingImageIsNotRolledBack(t *testing.T) {
-	stubStack(t, "172.18.0.0/16", false)
-	imagePresent = func(string) bool { return false }
+	stack := stubStack(t, "172.18.0.0/16", false)
+	stack.noImage = true
 	if _, err := Materialize("test", "", testImage); err != nil {
 		t.Fatal(err)
 	}
 	c := &failingUps{n: 1}
-	err := convergeWith(c, "test", "", ConvergeOpts{Image: testImage})
+	err := convergeWith(c, stack, "test", "", ConvergeOpts{Image: testImage})
 	if err == nil || !strings.Contains(err.Error(), "Remedy: docker pull "+testImage) || strings.Contains(err.Error(), "config subnet") {
 		t.Fatalf("converge with a missing image = %v, want only the pull Remedy", err)
 	}
@@ -285,12 +312,12 @@ func TestAMissingImageIsNotRolledBack(t *testing.T) {
 // A configured subnet Docker would refuse — written into config.json by hand
 // — is refused before the stack is taken down.
 func TestAnInvalidConfiguredSubnetIsRefusedBeforeTheDown(t *testing.T) {
-	stubStack(t, "172.18.0.0/16", false)
+	stack := stubStack(t, "172.18.0.0/16", false)
 	if err := (config.Config{TLD: "test", Subnet: "8.8.8.0/24"}).Save(); err != nil {
 		t.Fatal(err)
 	}
 	c := &recordComposer{}
-	err := convergeWith(c, "test", "", ConvergeOpts{Image: testImage})
+	err := convergeWith(c, stack, "test", "", ConvergeOpts{Image: testImage})
 	if err == nil || !strings.Contains(err.Error(), "Remedy: proximo config subnet <cidr>") {
 		t.Fatalf("converge with an invalid subnet = %v, want the config subnet Remedy", err)
 	}
@@ -302,13 +329,13 @@ func TestAnInvalidConfiguredSubnetIsRefusedBeforeTheDown(t *testing.T) {
 // An observability state Docker would not report is no reason to keep the
 // old network: the move goes ahead.
 func TestAnUnreadableObservabilityStateStillMoves(t *testing.T) {
-	stubStack(t, "172.18.0.0/16", false)
-	defaultStackReader = fakeStackReader{subnet: "172.18.0.0/16", obsErr: errors.New("context deadline exceeded")}
+	stack := stubStack(t, "172.18.0.0/16", false)
+	stack.obsErr = errors.New("context deadline exceeded")
 	if _, err := Materialize("test", "", testImage); err != nil {
 		t.Fatal(err)
 	}
 	c := &recordComposer{}
-	if err := convergeWith(c, "test", "", ConvergeOpts{Image: testImage}); err != nil {
+	if err := convergeWith(c, stack, "test", "", ConvergeOpts{Image: testImage}); err != nil {
 		t.Fatal(err)
 	}
 	if !hasDown(c.cmds) {
