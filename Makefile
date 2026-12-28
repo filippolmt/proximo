@@ -34,7 +34,7 @@ OPEN         := $(if $(filter darwin,$(GOOS)),open,xdg-open)
 
 .PHONY: build build-all test test-image doc fmt fmt-check check vet tidy check-links skill-refs \
 	install up down status doctor errors uninstall \
-	demo demo-down e2e e2e-inspect e2e-transcript e2e-incident e2e-down clean
+	demo demo-down e2e e2e-inspect e2e-transcript e2e-incident e2e-peer e2e-down clean
 
 # ---- Build (Go runs in Docker) ------------------------------------------------
 
@@ -257,6 +257,13 @@ e2e-incident: build
 		|| { echo "FAIL: the readings did not print after the listing"; exit 1; }
 	@echo "OK: a container with no route produced an Incident, and its window quoted the container's output"
 	$(BIN) errors --service worker
+
+## e2e-peer: prove that the mesh reaches shared routes and nothing else
+# Unlike the other e2e targets it needs no stack and touches none on this host:
+# it runs its own Docker daemon in a privileged container and removes it.
+e2e-peer:
+	$(MAKE) build GOOS=linux
+	hack/e2e-peer/run.sh bin/$(BINARY)-linux-$(GOARCH)
 
 ## e2e-down: stop demo and uninstall (restore the host)
 e2e-down: build
