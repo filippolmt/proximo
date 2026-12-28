@@ -34,7 +34,11 @@ func TestRootThenSign(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := tls.ValidateTeamRoot(root, "mesh.internal"); err != nil {
+	parsed, err := tls.ParseTeamRoot(root)
+	if err == nil {
+		err = parsed.Validate("mesh.internal")
+	}
+	if err != nil {
 		t.Errorf("config team-root would refuse the root: %v", err)
 	}
 	if err := tls.ValidateIntermediate(out.Bytes(), root, "studio-01", "mesh.internal"); err != nil {

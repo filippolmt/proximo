@@ -130,6 +130,14 @@ func nssDatabases(create bool) []string {
 	return dbs
 }
 
+// NSSDatabaseMissing reports a Linux host where no browser reads a trust store
+// yet: the anchor is then in the system store only, which Chrome and Firefox do
+// not read there. On macOS Chrome uses the system store, so it is never missing.
+func NSSDatabaseMissing() bool {
+	osType, err := platform.Current()
+	return err == nil && osType == platform.Linux && len(nssDatabases(false)) == 0
+}
+
 func hasNSSDB(dir string) bool {
 	for _, f := range []string{"cert9.db", "cert8.db"} {
 		if _, err := os.Stat(filepath.Join(dir, f)); err == nil {

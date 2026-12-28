@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"slices"
 	"testing"
 	"time"
@@ -194,5 +195,50 @@ func TestReplacedCAs(t *testing.T) {
 	want := []string{fmt.Sprintf("%X", sha1.Sum(old.Raw))}
 	if got := replacedCAs(bundle, current.Raw); !slices.Equal(got, want) {
 		t.Errorf("replacedCAs = %v, want %v", got, want)
+	}
+}
+
+// uninstall skips the keychain only when it was read and holds no local CA: on a
+// Resolving peer. An unreadable one is left to the delete, which reports it.
+func TestNoLocalCAIn(t *testing.T) {
+	exit := func(code string) error { return exec.Command("sh", "-c", "exit "+code).Run() }
+	ca := []byte("-----BEGIN CERTIFICATE-----\nAA==\n-----END CERTIFICATE-----\n")
+	for name, tc := range map[string]struct {
+		out  []byte
+		err  error
+		want bool
+	}{
+		"found":      {ca, nil, false},
+		"none":       {nil, nil, true},
+		"not found":  {nil, exit("44"), true},
+		"unreadable": {nil, exit("1"), false},
+		"not run":    {nil, errors.New("no security command"), false},
+	} {
+		if got := noLocalCAIn(tc.out, tc.err); got != tc.want {
+			t.Errorf("%s: noLocalCAIn = %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// Removing a team root that is no longer in the keychain succeeds, and only the
+// exact certificate counts as there.
+func TestNoTeamRootInReadsTheKeychain(t *testing.T) {
+	root, other := teamRootPEM(t, nil), teamRootPEM(t, nil)
+	block, _ := pem.Decode(root)
+	fp := fmt.Sprintf("%X", sha1.Sum(block.Bytes))
+	for name, tc := range map[string]struct {
+		out  []byte
+		err  error
+		want bool
+	}{
+		"there":            {append(slices.Clone(other), root...), nil, false},
+		"same name, other": {other, nil, true},
+		"empty keychain":   {nil, nil, true},
+		// The delete then runs, and reports what is wrong.
+		"unreadable": {nil, errors.New("boom"), false},
+	} {
+		if got := noTeamRootIn(tc.out, tc.err, fp); got != tc.want {
+			t.Errorf("%s: noTeamRootIn = %v, want %v", name, got, tc.want)
+		}
 	}
 }

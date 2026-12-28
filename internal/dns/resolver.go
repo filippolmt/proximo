@@ -1,6 +1,7 @@
 package dns
 
 import (
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -46,7 +47,8 @@ func removeResolverDarwin(r platform.Runner, tld string) error {
 
 // ---- Linux: systemd-resolved drop-in ----
 
-const resolvedDropInDir = "/etc/systemd/resolved.conf.d"
+// resolvedDropInDir is a var so tests never read the host's.
+var resolvedDropInDir = "/etc/systemd/resolved.conf.d"
 
 func resolvedDropInPath(tld string) string {
 	return filepath.Join(resolvedDropInDir, "proximo-"+tld+".conf")
@@ -64,6 +66,11 @@ func configureResolverLinux(r platform.Runner, tld string) error {
 }
 
 func removeResolverLinux(r platform.Runner, tld string) error {
+	// A machine that only trusted a team root never configured the resolver, and
+	// may not run systemd-resolved: there is nothing to remove or to reload.
+	if _, err := os.Stat(resolvedDropInPath(tld)); errors.Is(err, os.ErrNotExist) && requireSystemdResolved() != nil {
+		return nil
+	}
 	if err := r.RemoveFilePrivileged(resolvedDropInPath(tld)); err != nil {
 		return err
 	}

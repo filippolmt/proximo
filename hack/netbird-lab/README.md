@@ -72,18 +72,15 @@ Copy `~/proximo-netbird-lab/team-root.crt` from A to B. On B, install the Linux 
 binary of the same version. Then:
 
 ```sh
-proximo config peer-suffix mesh.internal
-proximo config team-root ~/team-root.crt
-proximo trust
+proximo trust ~/team-root.crt
 resolvectl query proximo-doctor.studio-01.mesh.internal   # answers <A-ip>
 resolvectl query proximo-doctor.nobody.mesh.internal      # control: no answer
 ```
 
 Run `trust` **without** `sudo`: it asks for `sudo` itself. Under `sudo`, Ubuntu sets
-`HOME=/root`, so proximo reads root's configuration, finds no team root and silently installs
-only a local CA of root's. `trust` mints B's own local CA too; it is harmless and needs no
-Docker. Chrome's NSS store, `~/.pki/nssdb`, exists only once Chrome has run: start and quit
-Chrome once before `trust`, then fully restart it.
+`HOME=/root`, so proximo refuses to run. `trust` with a file mints no local CA and needs no
+Docker. `trust` creates Chrome's NSS store, `~/.pki/nssdb`, when Chrome has never run, and
+warns about it; fully restart Chrome afterwards.
 A snap Chromium or Firefox keeps its own NSS store: use the deb Chrome.
 
 ## 4. The acceptance items
@@ -140,17 +137,7 @@ Then `proximo install` to restore the machine.
 ## Teardown
 
 On A: `proximo config unset` each of `intermediate`, `team-root`, `address`, `machine`,
-`peer-suffix`, then `proximo up`. On B, `proximo uninstall` would stop a Docker stack B does
-not have, so remove the two anchors by hand:
-
-```sh
-sudo rm /usr/local/share/ca-certificates/proximo-team-root.crt \
-  /usr/local/share/ca-certificates/proximo-local-ca.crt
-sudo update-ca-certificates --fresh
-certutil -D -d sql:$HOME/.pki/nssdb -n 'proximo team root'
-certutil -D -d sql:$HOME/.pki/nssdb -n 'proximo local CA'
-rm -rf ~/.proximo
-```
+`peer-suffix`, then `proximo up`. On B, `proximo uninstall`: it needs no Docker.
 
 Delete the nameserver group, the policy and the group, and re-enable any
 policy disabled for the lab. Remove `~/proximo-netbird-lab`.

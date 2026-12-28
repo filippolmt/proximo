@@ -16,7 +16,7 @@ proximo <command> [args]
 | [`up`](#proximo-up) | Start the stack only (`--observability` adds the dashboards) | no | yes |
 | [`down`](#proximo-down) | Stop the stack only | no | yes |
 | [`update`](#proximo-update) | Converge the running stack to the installed CLI | no | yes |
-| [`trust`](#proximo-trust) | Re-trust the local CA (system + NSS), stack-safe | yes | no |
+| [`trust [team-root.crt]`](#proximo-trust) | Re-trust the local CA (system + NSS), stack-safe; with a team root, enrol this machine to open shared routes | yes | no |
 | [`status`](#proximo-status) | List routed containers and URLs | no | yes |
 | [`doctor`](#proximo-doctor) | Report every check, with a remedy per failure | no | no |
 | [`config tld <tld>`](#proximo-config-tld) | Change the routed TLD | yes | yes |
@@ -204,6 +204,34 @@ in the system and NSS stores, as a second anchor, under names of its own; withou
 it, they behave exactly as they would on a machine that does not share. The file
 is validated again first, and the anchor installed is recorded, so a replaced root
 takes the old one out and `uninstall` removes it even once the file is gone.
+
+With the team root as its argument, `trust` enrols a machine that opens
+colleagues' [shared routes](sharing.md#taking-part):
+
+```sh
+proximo trust ~/team-root.crt
+```
+
+It does what [`config peer-suffix`](#proximo-config-peer-suffix),
+[`config team-root`](#proximo-config-team-root) and `trust` do in turn, with their
+refusals and warnings, and judges everything before it changes anything.
+
+- **The Peer suffix is read from the certificate**: the one permitted DNS subtree
+  that contains every other. **Refused with a Remedy** when there is
+  none: no suffix fits such a root, so ask a custodian for the right one. A root minted by the
+  [custodian's script](sharing.md#the-team-root-and-the-intermediates) always has
+  exactly one.
+- **Its SHA-256 is printed**, in the form `openssl x509 -fingerprint -sha256` uses,
+  to compare with the one the team publishes. proximo asks for no confirmation.
+- **A local path only.** A URL is refused with a Remedy: proximo does not fetch
+  trust anchors.
+- **No local CA is created.** One that already exists is re-added, as without the
+  argument; a damaged one is refused.
+- **On Linux, warned when no browser store existed**: the system store is done and
+  the command exits 0, even when `certutil` cannot be installed. With `certutil`,
+  proximo also creates Chrome's store and adds the root there, but a browser that
+  makes its own store at its first start, such as Firefox, does not have it yet.
+  Start and quit the browser once, then run the Remedy, `proximo trust <file>`.
 
 ## proximo status
 
@@ -956,8 +984,12 @@ proximo config team-root <path>
 
 Point proximo at the team root certificate. The file is public and is
 distributed however the team likes — never from this repository.
+proximo keeps a copy in the [state home](installation.md#state-home-proximo) and
+the configuration names the copy, so the file you pass can be deleted afterwards.
 [`proximo trust`](#proximo-trust) and `install` then install it as a
-second anchor beside the local CA, and `uninstall` removes it.
+second anchor beside the local CA, and `uninstall` removes it. A machine that only
+opens shared routes needs neither this nor `config peer-suffix`: `proximo trust
+<file>` sets both.
 
 - **Refused, hard** — the one value whose rule is checked completely, and the
   most consequential ([constraint 7](sharing.md#constraints)): a certificate whose permitted DNS subtree
@@ -1088,7 +1120,12 @@ proximo uninstall
    env files
    ([Dev-time observability](observability.md)). proximo uses no Docker named
    volume, so there is nothing to volume-remove here — the data goes with the
-   home in step 4.
+   home in step 5. A machine with no stack, as one that only ran
+   `proximo trust <file>`, skips this and needs no Docker. When a stack is there
+   and cannot be stopped, because Docker is not running, `uninstall` fails here
+   and changes nothing. When the `docker` command is gone, it warns that the
+   stack was not stopped and goes on: with an engine that still runs, remove the
+   containers, networks and images of the Compose project `proximo` yourself.
 2. Remove the host resolver config for the TLD (and reload the resolver on
    Linux).
 3. Remove CA trust from the NSS and system stores.

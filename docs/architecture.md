@@ -352,8 +352,8 @@ With `proximo.redirect` it gets the same redirect on `web`.
 
 *[Constraints](sharing.md#constraints) 7, 8. [ADR 0010](adr/0010-peer-certificates-come-from-a-name-constrained-team-root.md).*
 
-- **The team root** is a second trust anchor beside the machine's local CA, never
-  in place of it. It is installed and removed under **names of its own**, so
+- **The team root** is a trust anchor of its own, never in place of the machine's
+  local CA, and alone on a machine that only opens shared routes and has none. It is installed and removed under **names of its own**, so
   removing one anchor can never remove the other: its own Linux trust file
   (`proximo-team-root.crt`), its own NSS nickname (`proximo team root`), and on
   macOS deletion by SHA-1 fingerprint, because `delete-certificate -c` matches a

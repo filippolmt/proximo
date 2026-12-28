@@ -78,7 +78,7 @@ func MachineCSR(machine, suffix string) ([]byte, error) {
 
 // NewTeamRoot mints a team root for suffix: ten years, name-constrained
 // critically to the suffix, excluding every IP, email address and URI — the
-// shape ValidateTeamRoot accepts, in the encoding the ADR 0010 proof verified
+// shape TeamRoot.Validate accepts, in the encoding the ADR 0010 proof verified
 // on every platform. The key is returned unencrypted for the custodian to
 // encrypt; nothing here stores it.
 func NewTeamRoot(suffix string) (certPEM, keyPEM []byte, err error) {

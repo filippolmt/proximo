@@ -10,6 +10,7 @@ import (
 	"strings"
 
 	"github.com/filippolmt/proximo/internal/config"
+	"github.com/filippolmt/proximo/internal/platform"
 	"github.com/filippolmt/proximo/internal/tls"
 )
 
@@ -111,11 +112,11 @@ func copyPeer(caDir, certDir string, cfg config.Config) error {
 		if err != nil {
 			return err
 		}
-		if err := atomicWrite(filepath.Join(caDir, f), data, 0o600); err != nil {
+		if err := platform.AtomicWrite(filepath.Join(caDir, f), data, 0o600); err != nil {
 			return err
 		}
 	}
-	return atomicWrite(filepath.Join(caDir, peerFile), names, 0o644)
+	return platform.AtomicWrite(filepath.Join(caDir, peerFile), names, 0o644)
 }
 
 // peerMaterial is what the watcher signs peer leaves with.

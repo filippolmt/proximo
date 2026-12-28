@@ -114,12 +114,33 @@ maps them onto one product.
 
 ## Taking part
 
-Every colleague who opens shared routes sets the Peer suffix and the team root,
-and trusts it. A machine that shares its own routes also gets a machine label,
-an address and an intermediate. The mesh routes its subtree to it only once its
+A colleague who opens shared routes joins the mesh and runs one command:
+
+```sh
+proximo trust team-root.crt
+```
+
+It reads the Peer suffix from the certificate, prints the SHA-256 to compare with
+the published one, and trusts the root
+([`proximo trust`](cli.md#proximo-trust)). It needs no Docker and creates no local
+CA. A machine that shares its own routes also gets a machine label, an address and
+an intermediate. The mesh routes its subtree to it only once its
 peer DNS service answers: created first, that routing would exist, carry the
 right flags and resolve nothing. The steps, in order and with the commands, are
 in [Setting up sharing for a team](sharing-setup.md).
+
+## Stop sharing
+
+Sharing has no switch of its own: it is durable (constraint 3), and the mesh
+decides who reaches the machine.
+
+- **One route**: remove `proximo.share` from the container.
+- **The whole machine**: bring the mesh down. The machine loses its mesh address,
+  and no colleague reaches it.
+- **Serving peer routes at all**: `proximo config unset machine`, then
+  `proximo up` to remove the peer services.
+
+The team-side steps are in [Stopping](sharing-setup.md#stopping).
 
 ## The team root and the intermediates
 

@@ -155,7 +155,7 @@ func TestHostStepsTeamRoot(t *testing.T) {
 
 	// A peer-side failure never fails the command that serves .test: install
 	// warns and goes on, and uninstall still reaches the local CA.
-	installTeamRootTrust = func(platform.Runner, string) error { return errors.New("boom") }
+	installTeamRootSystemTrust = func(platform.Runner, string) error { return errors.New("boom") }
 	removeTeamRootTrust = func(platform.Runner, string) error { return errors.New("boom") }
 	if err := last.apply(); err != nil {
 		t.Errorf("a team root failure failed install: %v", err)
