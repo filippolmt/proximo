@@ -104,7 +104,11 @@ jobs:
           cask=dist/homebrew/Casks/proximo.rb
           cat "$cask"
           # The deprecated blocks are what this cask exists to avoid.
-          ! grep -qE '^[[:space:]]*(pre|post)flight do' "$cask"
+          # Not `! grep`: `set -e` ignores a negated command.
+          if grep -qE '^[[:space:]]*(pre|post)flight do' "$cask"; then
+            echo "FAIL: the cask uses a deprecated preflight/postflight block"
+            exit 1
+          fi
           grep -qx '  preflight_steps do' "$cask"
           # Stripping quarantine has to precede the stanza that runs the staged
           # binary, or Gatekeeper kills it before it emits a completion script.
