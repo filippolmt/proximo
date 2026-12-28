@@ -389,8 +389,8 @@ type ConvergeOpts struct {
 // explicit --image wins; then a PROXIMO_SRC checkout, which is built rather
 // than pulled; otherwise the version-pinned published ref. Whatever it returns
 // is what the .env records and the services stamp as proximo.image, so the
-// stack can never run one image and declare another — and the CLI must resolve
-// what it reports through here, not re-derive it, for the same reason.
+// stack can never run one image and declare another — and whoever compares or
+// reports the image must resolve it through here, for the same reason.
 func (o ConvergeOpts) EffectiveImage() string {
 	switch {
 	case o.Image != "":
