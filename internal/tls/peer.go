@@ -1,6 +1,7 @@
 package tls
 
 import (
+	"crypto/sha256"
 	"crypto/x509"
 	"encoding/pem"
 	"errors"
@@ -8,7 +9,12 @@ import (
 	"net"
 	"slices"
 	"strings"
+
+	"github.com/filippolmt/proximo/internal/platform"
 )
+
+// teamRootName is the state home's copy of the team root, in the TLS directory.
+const teamRootName = "team-root.pem"
 
 // ValidateTeamRoot refuses a team root that could sign outside the Peer
 // suffix. It is the one peer value whose rule is checked completely, and the
@@ -44,6 +50,48 @@ func ValidateTeamRoot(pemBytes []byte, suffix string) error {
 		return fmt.Errorf("refused: %s", strings.Join(missing, "; "))
 	}
 	return nil
+}
+
+// TeamRootSubtree is the one permitted DNS subtree that contains every other,
+// which is the Peer suffix the root was minted for, or "" when there is none.
+func TeamRootSubtree(pemBytes []byte) (string, error) {
+	c, err := parseCertPEM(pemBytes)
+	if err != nil {
+		return "", err
+	}
+	for _, raw := range c.PermittedDNSDomains {
+		subtree := strings.ToLower(strings.TrimPrefix(raw, "."))
+		if _, outside := permittedSubtrees(c.PermittedDNSDomains, subtree); len(outside) == 0 {
+			return subtree, nil
+		}
+	}
+	return "", nil
+}
+
+// TeamRootSHA256 is the team root's SHA-256 as openssl prints it, the form a
+// team publishes: colon-separated upper-case hex.
+func TeamRootSHA256(pemBytes []byte) (string, error) {
+	c, err := parseCertPEM(pemBytes)
+	if err != nil {
+		return "", err
+	}
+	sum := sha256.Sum256(c.Raw)
+	return strings.ReplaceAll(fmt.Sprintf("% X", sum[:]), " ", ":"), nil
+}
+
+// StoreTeamRoot keeps a copy of the team root in the state home and returns its
+// path. Only the certificate ValidateTeamRoot judged is copied: on Linux the
+// whole file reaches the trust store, with whatever follows the first block.
+func StoreTeamRoot(pemBytes []byte) (string, error) {
+	c, err := parseCertPEM(pemBytes)
+	if err != nil {
+		return "", err
+	}
+	path, err := pathIn(teamRootName)
+	if err != nil {
+		return "", err
+	}
+	return path, platform.AtomicWrite(path, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw}), 0o644)
 }
 
 // nameTypeFaults lists what leaves a CA's name constraints open: constraints

@@ -81,7 +81,8 @@ type Config struct {
 	// Address is the address proximo answers this machine's peer names with:
 	// the machine's own address on the mesh.
 	Address string `json:"address,omitempty"`
-	// TeamRoot is the absolute path of the team root certificate (PEM).
+	// TeamRoot is the absolute path of the team root certificate (PEM): the copy
+	// in the state home, or the file a version that kept no copy was given.
 	TeamRoot string `json:"team_root,omitempty"`
 	// TeamRootTrusted is the SHA-1 fingerprint of the team root last installed
 	// in the trust stores: what uninstall removes, and what a replaced root

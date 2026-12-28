@@ -777,9 +777,10 @@ Read what the certificate names:
   installed on the colleague's machine: macOS reports `CSSMERR_TP_NOT_TRUSTED`,
   Chrome shows a warning that cannot be clicked through, Firefox
   `SEC_ERROR_UNKNOWN_ISSUER`. Install it
-  ([enrolling a colleague](sharing-setup.md#enrolling-a-colleague)). On Linux a Chrome
-  that had never started leaves it out with no error: its certificate store did
-  not exist yet. Run `proximo trust` once Chrome has started once. A
+  ([enrolling a colleague](sharing-setup.md#enrolling-a-colleague)). On Linux a browser
+  that had never started has no certificate store to install into, and
+  `proximo trust <file>` warns about it: start and quit the browser once, then run
+  it again. A
   `sudo proximo trust` from before proximo refused `sudo` also left it out
   ([cleaning up](#proximo-was-run-under-sudo)).
 - **The intermediate has expired.** proximo keeps issuing valid leaves under it,

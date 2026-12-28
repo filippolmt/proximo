@@ -9,6 +9,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 
 	"github.com/filippolmt/proximo/internal/platform"
 )
@@ -80,8 +81,24 @@ func replacedCAs(bundle, current []byte) []string {
 }
 
 // RemoveSystemTrust removes the local CA from the OS system trust store.
+// A machine that only trusted a team root never had one, and macOS fails to
+// delete a certificate it does not hold.
 func RemoveSystemTrust(r platform.Runner) error {
+	if osType, err := platform.Current(); err == nil && osType == platform.MacOS && noLocalCAIn(keychainCAs(context.Background())) {
+		return nil
+	}
 	return removeSystemAnchor(r, []string{"-c", caCommonName}, linuxTrustPath)
+}
+
+// noLocalCAIn reads keychainCAs' answer: true only when the keychain was read
+// and holds no local CA. `security` exits 44 (errSecItemNotFound) for no match;
+// any other failure is left to the delete, which reports it.
+func noLocalCAIn(out []byte, err error) bool {
+	var exit *exec.ExitError
+	if errors.As(err, &exit) {
+		return exit.ExitCode() == 44
+	}
+	return err == nil && len(bytes.TrimSpace(out)) == 0
 }
 
 // InstallTeamRootTrust adds the team root at path to the system and NSS

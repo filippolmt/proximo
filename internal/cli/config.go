@@ -3,9 +3,9 @@ package cli
 import (
 	"context"
 	"fmt"
+	"io"
 	"net"
 	"os"
-	"path/filepath"
 	"slices"
 	"strings"
 
@@ -68,21 +68,13 @@ func newConfigPeerSuffixCmd() *cobra.Command {
 		Short: "Set the suffix every peer name lives under",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
-			s, err := config.NormalizePeerSuffix(args[0])
+			cfg, err := config.Peek()
 			if err != nil {
 				return err
 			}
-			if w := config.PeerSuffixWarning(s); w != "" {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s%s\n", warnPrefix, w)
-			}
-			cfg, err := config.Load()
+			s, err := checkPeerSuffix(cmd.OutOrStdout(), args[0], cfg.TLD)
 			if err != nil {
 				return err
-			}
-			// proximo's own DNS answers every name under the TLD with
-			// 127.0.0.1, ahead of any nameserver the mesh configures.
-			if strings.HasSuffix("."+s, "."+cfg.TLD) {
-				return fmt.Errorf("invalid peer suffix %q: proximo answers every name under .%s on this machine, so no peer name under it would reach a colleague", s, cfg.TLD)
 			}
 			// The team root was judged against the old suffix. A report, not a
 			// refusal: there is no other order in which to change both.
@@ -95,6 +87,24 @@ func newConfigPeerSuffixCmd() *cobra.Command {
 			return savePeerValue(cmd, "peer-suffix", s, func(c *config.Config) { c.PeerSuffix = s }, "")
 		},
 	}
+}
+
+// checkPeerSuffix normalises raw, refuses a suffix this machine could never
+// resolve, and warns on out about one nobody reserved.
+func checkPeerSuffix(out io.Writer, raw, tld string) (string, error) {
+	s, err := config.NormalizePeerSuffix(raw)
+	if err != nil {
+		return "", err
+	}
+	if w := config.PeerSuffixWarning(s); w != "" {
+		fmt.Fprintf(out, "%s%s\n", warnPrefix, w)
+	}
+	// proximo's own DNS answers every name under the TLD with 127.0.0.1, ahead
+	// of any nameserver the mesh configures.
+	if strings.HasSuffix("."+s, "."+tld) {
+		return "", fmt.Errorf("invalid peer suffix %q: proximo answers every name under .%s on this machine, so no peer name under it would reach a colleague", s, tld)
+	}
+	return s, nil
 }
 
 // interfaceAddrs is swapped in tests.
@@ -133,11 +143,12 @@ func newConfigTeamRootCmd() *cobra.Command {
 			if cfg.PeerSuffix == "" {
 				return fmt.Errorf("the peer suffix is not set, so the team root's coverage cannot be judged\n    Remedy: proximo config peer-suffix <suffix>")
 			}
-			path, err := filepath.Abs(args[0])
+			data, err := readTeamRoot(args[0], cfg.PeerSuffix)
 			if err != nil {
 				return err
 			}
-			if err := checkTeamRoot(path, cfg.PeerSuffix); err != nil {
+			path, err := tls.StoreTeamRoot(data)
+			if err != nil {
 				return err
 			}
 			return savePeerValue(cmd, "team-root", path, func(c *config.Config) { c.TeamRoot = path }, "")
@@ -145,15 +156,21 @@ func newConfigTeamRootCmd() *cobra.Command {
 	}
 }
 
-func checkTeamRoot(path, suffix string) error {
+// readTeamRoot returns the team root at path once it is judged against suffix.
+func readTeamRoot(path, suffix string) ([]byte, error) {
 	data, err := os.ReadFile(path)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if err := tls.ValidateTeamRoot(data, suffix); err != nil {
-		return fmt.Errorf("team root %s: %w", path, err)
+		return nil, fmt.Errorf("team root %s: %w", path, err)
 	}
-	return nil
+	return data, nil
+}
+
+func checkTeamRoot(path, suffix string) error {
+	_, err := readTeamRoot(path, suffix)
+	return err
 }
 
 func newConfigMeshRemedyCmd() *cobra.Command {

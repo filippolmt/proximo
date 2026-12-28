@@ -2,8 +2,15 @@ package cli
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/pem"
+	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"os"
+	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -179,5 +186,204 @@ func TestTrustRefusesADamagedCA(t *testing.T) {
 	}
 	if got, _ := os.ReadFile(keyPath); string(got) != "garbage" || len(*calls) != 0 {
 		t.Errorf("trust changed the CA (%q) or the stores (%v)", got, *calls)
+	}
+}
+
+func runTrustCmd(t *testing.T, args ...string) (string, error) {
+	t.Helper()
+	var out bytes.Buffer
+	cmd := newTrustCmd()
+	cmd.SetOut(&out)
+	cmd.SetErr(&out)
+	cmd.SetArgs(args)
+	err := cmd.Execute()
+	return out.String(), err
+}
+
+// addNSSDatabase gives the test's home a browser store.
+func addNSSDatabase(t *testing.T) {
+	t.Helper()
+	dir := filepath.Join(os.Getenv("HOME"), ".pki", "nssdb")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "cert9.db"), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// One command enrols a Resolving peer from the root team-ca mints: suffix and
+// root configured, the fingerprint printed, the root trusted, and no local CA.
+func TestTrustFileEnrolsAResolvingPeer(t *testing.T) {
+	calls := stubTrust(t)
+	t.Setenv("HOME", t.TempDir())
+	addNSSDatabase(t)
+	rootPEM, _, err := tls.NewTeamRoot("mesh.internal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(t.TempDir(), "team-root.crt")
+	if err := os.WriteFile(file, rootPEM, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(rootPEM)
+	sum := sha256.Sum256(block.Bytes)
+	want := strings.ReplaceAll(fmt.Sprintf("% X", sum[:]), " ", ":")
+
+	out, err := runTrustCmd(t, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// The form openssl prints, which is what the team publishes.
+	if !strings.Contains(out, want) {
+		t.Errorf("output = %q, want the SHA-256 %s", out, want)
+	}
+	if strings.Contains(out, "Remedy") || strings.Contains(out, "CA trusted") {
+		t.Errorf("output = %q, want no warning and no claim about the local CA", out)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	fp, err := tls.TeamRootFingerprint(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.PeerSuffix != "mesh.internal" || cfg.TeamRoot == file || cfg.TeamRootTrusted != fp {
+		t.Errorf("config = %+v", cfg)
+	}
+	if want := []string{"team-root " + cfg.TeamRoot}; !slices.Equal(*calls, want) {
+		t.Errorf("calls = %v, want %v", *calls, want)
+	}
+	if err := tls.CheckCA(); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("CheckCA = %v, want no local CA", err)
+	}
+
+	// The download is gone, and the copy is enough to trust the root again.
+	if err := os.Remove(file); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runTrustCmd(t, cfg.TeamRoot); err != nil {
+		t.Errorf("trusting the copy: %v", err)
+	}
+	if _, err := runTrustCmd(t); err != nil {
+		t.Errorf("trust with the download gone: %v", err)
+	}
+}
+
+func TestTrustFileAlsoTrustsAnExistingLocalCA(t *testing.T) {
+	calls := stubTrust(t)
+	t.Setenv("HOME", t.TempDir())
+	if _, _, err := tls.EnsureCA(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runTrustCmd(t, writeTeamRoot(t)); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := []string{"system", "nss", "team-root " + cfg.TeamRoot}; !slices.Equal(*calls, want) {
+		t.Errorf("calls = %v, want %v", *calls, want)
+	}
+}
+
+// The suffix is the widest permitted subtree, wherever it is listed.
+func TestTrustFileReadsTheWidestSubtree(t *testing.T) {
+	stubTrust(t)
+	t.Setenv("HOME", t.TempDir())
+	if _, err := runTrustCmd(t, writeTeamRoot(t, ".studio-01.mesh.internal", ".Mesh.Internal")); err != nil {
+		t.Fatal(err)
+	}
+	if cfg, _ := config.Load(); cfg.PeerSuffix != "mesh.internal" {
+		t.Errorf("PeerSuffix = %q, want mesh.internal", cfg.PeerSuffix)
+	}
+}
+
+// A refusal comes before the first change: no state home, no store.
+func TestTrustFileRefusals(t *testing.T) {
+	notARoot := filepath.Join(t.TempDir(), "x.crt")
+	if err := os.WriteFile(notARoot, []byte("garbage"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, tc := range map[string]struct{ file, want string }{
+		"URL":               {"https://example.com/team-root.crt", "URL"},
+		"missing file":      {filepath.Join(t.TempDir(), "none.crt"), "no such file"},
+		"not a certificate": {notARoot, "not a PEM certificate"},
+		"two subtrees":      {writeTeamRoot(t, ".mesh.internal", ".example.com"), "Remedy: proximo config peer-suffix"},
+		// Not beneath: the names only share their ending.
+		"lookalike subtree":  {writeTeamRoot(t, ".mesh.internal", ".xmesh.internal"), "Remedy: proximo config peer-suffix"},
+		"single-label root":  {writeTeamRoot(t, ".internal"), "at least two DNS labels"},
+		"mDNS suffix":        {writeTeamRoot(t, ".mesh.local"), "mDNS"},
+		"suffix under .test": {writeTeamRoot(t, ".mesh.test"), "every name under .test"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			calls := stubTrust(t)
+			home := t.TempDir()
+			t.Setenv("HOME", home)
+			if _, err := runTrustCmd(t, tc.file); err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want it to mention %q", err, tc.want)
+			}
+			if entries, err := os.ReadDir(home); err != nil || len(entries) != 0 || len(*calls) != 0 {
+				t.Errorf("home = %v, %v; calls = %v; want nothing changed", entries, err, *calls)
+			}
+		})
+	}
+}
+
+// A damaged local CA is refused as it is without a file, before the team root
+// replaces the one configured.
+func TestTrustFileRefusesADamagedCA(t *testing.T) {
+	calls := stubTrust(t)
+	before, _ := configureTeamRoot(t)
+	_, keyPath, err := tls.EnsureCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(keyPath, []byte("garbage"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runTrustCmd(t, writeTeamRoot(t, ".other.internal")); err == nil || !strings.Contains(err.Error(), "proximo install") {
+		t.Errorf("err = %v, want it to name proximo install", err)
+	}
+	if after, err := config.Load(); err != nil || after != before || len(*calls) != 0 {
+		t.Errorf("config = %+v, %v; calls = %v; want nothing changed", after, err, *calls)
+	}
+}
+
+// With no browser store the system store is still done: a warning, not a failure.
+func TestTrustFileWarnsWithoutAnNSSDatabase(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("macOS has no store to start the browser for")
+	}
+	stubTrust(t)
+	t.Setenv("HOME", t.TempDir())
+	file := writeTeamRoot(t)
+	out, err := runTrustCmd(t, file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(out, "Remedy: start and quit the browser once, then run proximo trust "+file) {
+		t.Errorf("output = %q, want the Remedy", out)
+	}
+}
+
+func TestTrustFileWithANewSuffixWarnsAboutTheIntermediate(t *testing.T) {
+	stubTrust(t)
+	rootPEM, rootKeyPEM, csr := enrol(t)
+	intPEM, err := tls.SignIntermediate(rootPEM, rootKeyPEM, csr, "studio-01", "mesh.internal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tls.InstallIntermediate(intPEM); err != nil {
+		t.Fatal(err)
+	}
+	out, err := runTrustCmd(t, writeTeamRoot(t, ".other.internal"))
+	if err != nil || !strings.Contains(out, "Remedy: proximo config csr") {
+		t.Errorf("out = %q, err = %v; want a warning naming config csr", out, err)
+	}
+	if cfg, _ := config.Load(); cfg.PeerSuffix != "other.internal" {
+		t.Errorf("PeerSuffix = %q, want other.internal", cfg.PeerSuffix)
 	}
 }

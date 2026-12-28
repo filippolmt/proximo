@@ -65,16 +65,16 @@ On the colleague's machine:
 1. Join the mesh and the group from [the mesh](#once-per-team-the-mesh).
 2. Install proximo ([Installation](installation.md#step-1--install-the-binary)).
    Docker is not needed to open other people's pages.
-3. On Linux, start Chrome once and quit it, so it creates its certificate store.
-   `proximo trust` installs only into stores that exist.
-4. Check the SHA-256 of `team-root.crt` against the published one, then:
+3. On Linux, start the browser once and quit it, so it creates its certificate
+   store. `proximo trust` warns when it finds none.
+4. Trust the team root, and check that the SHA-256 it prints is the published one:
 
    ```sh
-   proximo config peer-suffix mesh.internal
-   proximo config team-root ~/team-root.crt
-   proximo trust
+   proximo trust ~/team-root.crt
    ```
 
+   If it is not, ask a custodian for the right file and run the command again with
+   it: the wrong root is removed first.
 5. Fully restart the browser. Use Chrome 126 or later, or Firefox.
 
 Run `proximo trust` as yourself: it asks for `sudo` itself, and refuses to run

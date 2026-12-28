@@ -114,9 +114,12 @@ func TestConfigAddressWarnsWhenNoInterfaceHoldsIt(t *testing.T) {
 
 // writeTeamRoot writes a root permitted .mesh.internal and excluding every IP,
 // email address and URI — the shape config team-root accepts — and returns its
-// path.
-func writeTeamRoot(t *testing.T) string {
+// path. subtrees replace the permitted one.
+func writeTeamRoot(t *testing.T, subtrees ...string) string {
 	t.Helper()
+	if len(subtrees) == 0 {
+		subtrees = []string{".mesh.internal"}
+	}
 	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
 	if err != nil {
 		t.Fatal(err)
@@ -130,7 +133,7 @@ func writeTeamRoot(t *testing.T) string {
 		IsCA:                        true,
 		BasicConstraintsValid:       true,
 		KeyUsage:                    x509.KeyUsageCertSign,
-		PermittedDNSDomains:         []string{".mesh.internal"},
+		PermittedDNSDomains:         subtrees,
 		PermittedDNSDomainsCritical: true,
 		ExcludedIPRanges:            []*net.IPNet{v4, v6},
 		ExcludedEmailAddresses:      []string{""},
@@ -161,6 +164,65 @@ func TestConfigTeamRootStoresAnAbsolutePath(t *testing.T) {
 	}
 	if !filepath.IsAbs(cfg.TeamRoot) {
 		t.Errorf("TeamRoot = %q, want an absolute path", cfg.TeamRoot)
+	}
+}
+
+// The configuration names a copy in the state home, so a deleted download never
+// breaks a later trust, and the copy can be configured again from itself.
+func TestConfigTeamRootKeepsACopy(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if _, err := runConfig(t, "peer-suffix", "mesh.internal"); err != nil {
+		t.Fatal(err)
+	}
+	download := writeTeamRoot(t)
+	want, err := os.ReadFile(download)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runConfig(t, "team-root", download); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(download); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if got, err := os.ReadFile(cfg.TeamRoot); err != nil || !bytes.Equal(got, want) {
+			t.Fatalf("copy at %s = %q, %v; want the certificate", cfg.TeamRoot, got, err)
+		}
+		if _, err := runConfig(t, "team-root", cfg.TeamRoot); err != nil {
+			t.Fatalf("configuring the copy itself: %v", err)
+		}
+	}
+}
+
+// Only the certificate that was judged is kept: on Linux the whole file reaches
+// the trust store, so a second one behind it would be trusted unjudged.
+func TestConfigTeamRootCopiesOnlyTheJudgedCertificate(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	if _, err := runConfig(t, "peer-suffix", "mesh.internal"); err != nil {
+		t.Fatal(err)
+	}
+	download := writeTeamRoot(t)
+	want, err := os.ReadFile(download)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(download, append(slices.Clone(want), want...), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := runConfig(t, "team-root", download); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := config.Load()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(cfg.TeamRoot); err != nil || !bytes.Equal(got, want) {
+		t.Errorf("copy = %q, %v; want the first certificate alone", got, err)
 	}
 }
 
