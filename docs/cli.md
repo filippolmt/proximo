@@ -707,7 +707,7 @@ proximo errors transcript 1f0c9a2b3d4e5f60 -o /tmp/web-1.transcript.txt
 | `--service` | — | Quote this service's plain `--since` window, when no id is given. Same resolution as `proximo errors --service`. |
 | `--since` | `15m` | The window the Exchange or Incident is looked for in, same forms as `proximo errors --since`. With `--service` and no id, it *is* the window. |
 | `--limit` | `1048576` | Cap the transcript at this many bytes. An elision is always declared. |
-| `-o`, `--out` | stdout | Write to this path instead. |
+| `-o`, `--out` | stdout | Write to this path instead. The file is made readable by its owner only, even when it already exists. |
 
 Identities are derived rather than minted — an Exchange from host, instant and
 backend; an Incident from service, instant and kind — so the same thing has the

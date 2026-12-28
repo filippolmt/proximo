@@ -142,7 +142,7 @@ func newErrorsDOMCmd() *cobra.Command {
 			}
 			// 0600 for the same reason a transcript gets it: a captured DOM holds
 			// whatever the page held, which in development is routinely real data.
-			if err := os.WriteFile(out, body, 0o600); err != nil {
+			if err := writePrivate(out, body); err != nil {
 				return err
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), out)
@@ -610,10 +610,37 @@ func newErrorsTranscriptCmd() *cobra.Command {
 // help says it may carry credentials.
 func writeTranscriptOut(cmd *cobra.Command, path, body string) error {
 	if path != "" {
-		return os.WriteFile(path, []byte(body), 0o600)
+		return writePrivate(path, []byte(body))
 	}
 	_, err := io.WriteString(cmd.OutOrStdout(), body)
 	return err
+}
+
+// writePrivate writes body to path, readable by its owner only. os.WriteFile
+// applies its mode to a new file alone, so one already there is restricted
+// before anything is written to it. A device such as /dev/stdout is left as it is.
+func writePrivate(path string, body []byte) error {
+	f, err := os.OpenFile(path, os.O_WRONLY|os.O_CREATE, 0o600)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	info, err := f.Stat()
+	if err != nil {
+		return err
+	}
+	if info.Mode().IsRegular() {
+		if err := f.Chmod(0o600); err != nil {
+			return err
+		}
+		if err := f.Truncate(0); err != nil {
+			return err
+		}
+	}
+	if _, err := f.Write(body); err != nil {
+		return err
+	}
+	return f.Close()
 }
 
 // writeWholeTranscript renders one Transcript on its own, with the Exchange that

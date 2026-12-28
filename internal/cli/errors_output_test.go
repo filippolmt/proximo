@@ -207,6 +207,8 @@ func (m *fakeMachine) RoundTrip(r *http.Request) (*http.Response, error) {
 	switch r.URL.Port() + r.URL.Path {
 	case fmt.Sprintf("%d/exchanges", config.InspectAPIPort):
 		_ = json.NewEncoder(rec).Encode(m.hop)
+	case fmt.Sprintf("%d/dom", config.InspectAPIPort):
+		_, _ = rec.WriteString("<html>cart</html>")
 	case fmt.Sprintf("%d/info", config.InspectAPIPort):
 		_ = json.NewEncoder(rec).Encode(map[string]time.Time{"started": m.hopStarted})
 	case fmt.Sprintf("%d/incidents", config.WatcherAPIPort):
@@ -393,30 +395,47 @@ func TestErrorsTranscriptOutput(t *testing.T) {
 	}
 }
 
-// A transcript may carry credentials.
-func TestErrorsTranscriptOutIsReadableOnlyByItsOwner(t *testing.T) {
+// A Transcript and a DOM may carry credentials, and a file already at the path
+// brings its own mode.
+func TestErrorsOutIsReadableOnlyByItsOwner(t *testing.T) {
 	busyMachine().start(t)
-	path := filepath.Join(t.TempDir(), "worker.txt")
-
-	var got bytes.Buffer
-	args := []string{"transcript", "--since", errorsSince, "i-new"}
-	runErrors(t, &got, append(args, "--out", path)...)
-	if _, printed, _ := strings.Cut(got.String(), "\n"); printed != "" {
-		t.Errorf("printed %q, want nothing beside the file", printed)
-	}
-	info, err := os.Stat(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if info.Mode().Perm() != 0o600 {
-		t.Errorf("mode = %v, want 0600", info.Mode().Perm())
-	}
-	body, err := os.ReadFile(path)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(body), "out of memory") {
-		t.Errorf("wrote %q, want the Transcript", body)
+	for name, tc := range map[string]struct {
+		args []string
+		want string
+	}{
+		"transcript": {args: []string{"transcript", "--since", errorsSince, "i-new"}, want: "out of memory"},
+		"dom":        {args: []string{"dom", "hop1"}, want: "<html>cart</html>"},
+	} {
+		for _, exists := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s, exists=%v", name, exists), func(t *testing.T) {
+				path := filepath.Join(t.TempDir(), "out")
+				stale := strings.Repeat("stale ", 1000)
+				if exists {
+					if err := os.WriteFile(path, []byte(stale), 0o644); err != nil {
+						t.Fatal(err)
+					}
+				}
+				var got bytes.Buffer
+				runErrors(t, &got, append(tc.args, "--out", path)...)
+				if strings.Contains(got.String(), tc.want) || strings.Contains(got.String(), "error:") {
+					t.Errorf("printed %q, want the content in the file alone", got.String())
+				}
+				info, err := os.Stat(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if info.Mode().Perm() != 0o600 {
+					t.Errorf("mode = %v, want 0600", info.Mode().Perm())
+				}
+				body, err := os.ReadFile(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				if !strings.Contains(string(body), tc.want) || strings.Contains(string(body), "stale") {
+					t.Errorf("wrote %q, want %q and nothing of the old file", body, tc.want)
+				}
+			})
+		}
 	}
 }
 
