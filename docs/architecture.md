@@ -427,9 +427,8 @@ and copies each connection, byte for byte, to Traefik's **peer entrypoint**,
   name sent to `<address>:443` gets Traefik's 404. It is never published on the
   host, and takes every other setting from `websecure`. Native `traefik.*`
   routers stay off it: one that names no entrypoint gets `web` and `websecure`,
-  the `asDefault` ones, and no label can name this one, because its name,
-  `peer,proximo`, holds the comma Traefik splits an `entryPoints` label on.
-
+  the `asDefault` ones, and no label can name this one, `peer,proximo`
+  ([why](adr/0014-the-stack-listens-on-the-loopback.md)).
 - **TLS terminates at Traefik.** The relay reads nothing, so the SNI a
   colleague's browser sends arrives intact and [the peer route](#the-peer-route)
   matches it as before.
