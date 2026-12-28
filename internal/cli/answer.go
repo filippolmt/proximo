@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"fmt"
 	"slices"
 	"time"
 
@@ -11,7 +12,7 @@ import (
 	"github.com/filippolmt/proximo/internal/transcript"
 )
 
-// How `proximo errors` builds what it answers: which Exchanges, Incidents,
+// How `proximo errors` and its `transcript` build what they answer: which Exchanges, Incidents,
 // Transcripts and Readings a question selects, and what proximo owes beside
 // them. The command reads flags and prints; every rule joining the sources is
 // here, where a test reaches it without Docker.
@@ -71,15 +72,14 @@ func stackSources(r *transcript.Reader) sources {
 // answerTo answers q from s. An unreadable access log and a service nothing
 // answers to are errors; an Incident store that cannot be asked is a note.
 func answerTo(ctx context.Context, q question, s sources) (answer, error) {
-	logged, err := s.containers.Access(ctx, q.since)
-	if err != nil {
-		return answer{}, err
-	}
 	// The window is every Exchange the sources hold; the listing is the
 	// subset asked for. Overlaps are counted against the window, because
 	// a request that interleaved its lines with this one did so whether or
 	// not the filter kept it.
-	window := s.containers.Merge(logged, s.hop(q.since))
+	window, err := exchangesSince(ctx, s, q.since)
+	if err != nil {
+		return answer{}, err
+	}
 	// The second source, asked for everything it holds rather than for
 	// --since: the left edge of the window an Incident fixes is the
 	// *previous* Incident of that service, which is very often older than
@@ -165,4 +165,86 @@ func answerTo(ctx context.Context, q question, s sources) (answer, error) {
 		}
 	}
 	return a, nil
+}
+
+// exchangesSince is every Exchange the sources hold since t, unfiltered.
+func exchangesSince(ctx context.Context, s sources, t time.Time) ([]inspect.Exchange, error) {
+	logged, err := s.containers.Access(ctx, t)
+	if err != nil {
+		return nil, err
+	}
+	return s.containers.Merge(logged, s.hop(t)), nil
+}
+
+// transcriptQuestion is what `proximo errors transcript` was asked: a service's
+// plain window, or an id when service is empty.
+type transcriptQuestion struct {
+	service   string // as typed: bare or qualified
+	id        string // of an Exchange or an Incident
+	since     time.Time
+	sinceFlag string // since as typed, for the error that names it
+	limit     int    // bytes
+}
+
+// quotation is one Transcript and what fixed its window: an Exchange, an
+// Incident or, with neither, the service's plain window up to until.
+type quotation struct {
+	exchange   *inspect.Exchange
+	incident   *docker.Incident
+	service    docker.Service
+	until      time.Time
+	transcript transcript.Transcript
+}
+
+// transcriptFor finds the window q names and quotes it from s. An Incident id is
+// looked for first, so quoting one needs no access log.
+func transcriptFor(ctx context.Context, q transcriptQuestion, s sources) (quotation, error) {
+	// Everything the store holds: an Incident's window is anchored to the
+	// previous one, and an id a developer pasted is worth resolving for as
+	// long as the watcher remembers it — the store's own retention is the
+	// bound, not --since, which windows the Exchange lookup below.
+	declared, incErr := s.incidents(ctx, 0)
+
+	if q.service != "" {
+		svc, err := resolveService(q.service, s.containers.Services(), declared.Incidents)
+		if err != nil {
+			return quotation{}, err
+		}
+		now := time.Now()
+		return quotation{
+			service: svc, until: now,
+			transcript: s.containers.QuoteService(ctx, svc, q.since, now, q.limit),
+		}, nil
+	}
+
+	for _, inc := range declared.Incidents {
+		if inc.ID == q.id {
+			return quotation{
+				incident:   &inc,
+				transcript: s.containers.QuoteIncident(ctx, inc, declared.Incidents, q.limit),
+			}, nil
+		}
+	}
+
+	window, err := exchangesSince(ctx, s, q.since)
+	if err != nil {
+		return quotation{}, err
+	}
+	for _, e := range window {
+		if e.ID == q.id {
+			return quotation{
+				exchange:   &e,
+				transcript: s.containers.JoinOne(ctx, e, window, q.limit),
+			}, nil
+		}
+	}
+	// Which of the two sources came up empty matters: an unreachable
+	// Incident store is why an Incident id would not be found here,
+	// and it is not the developer's window that is wrong.
+	if incErr != nil {
+		return quotation{}, fmt.Errorf("no Exchange %s in the window --since %s covers, and the watcher's Incident store could not be asked (%v) — so an Incident id cannot be found either. Run `proximo doctor`",
+			q.id, q.sinceFlag, incErr)
+	}
+	return quotation{}, fmt.Errorf("no Exchange %s in the window --since %s covers, and no Incident %s the watcher still holds — widen the window, or list them again with `proximo errors` (identities are derived, so they are stable across invocations)",
+		q.id, q.sinceFlag, q.id)
 }

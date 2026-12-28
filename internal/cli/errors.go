@@ -575,61 +575,26 @@ func newErrorsTranscriptCmd() *cobra.Command {
 			}
 			defer closeDocker()
 
-			// Everything the store holds: an Incident's window is anchored to the
-			// previous one, and an id a developer pasted is worth resolving for as
-			// long as the watcher remembers it — the store's own retention is the
-			// bound, not --since, which windows the Exchange lookup below.
-			incidents, incErr := docker.IncidentsFromStack(cmd.Context(), 0)
-			var b strings.Builder
-
-			if len(args) == 0 {
-				svc, err := resolveService(serviceWant, r.Services(), incidents.Incidents)
-				if err != nil {
-					return err
-				}
-				now := time.Now()
-				tr := r.QuoteService(cmd.Context(), svc, cutoff, now, limit)
-				writeWhole(&b, []string{fmt.Sprintf("%s  %s → %s  (no Incident anchors this window; --since does)",
-					svc, cutoff.Local().Format(time.RFC3339), now.Local().Format("15:04:05"))}, tr)
-				return writeTranscriptOut(cmd, out, b.String())
+			q := transcriptQuestion{since: cutoff, sinceFlag: since, limit: limit}
+			if len(args) > 0 {
+				q.id = args[0]
+			} else {
+				q.service = serviceWant
 			}
-
-			id := args[0]
-			for _, inc := range incidents.Incidents {
-				if inc.ID != id {
-					continue
-				}
-				tr := r.QuoteIncident(cmd.Context(), inc, incidents.Incidents, limit)
-				writeWholeIncident(&b, inc, tr)
-				return writeTranscriptOut(cmd, out, b.String())
-			}
-
-			logged, err := r.Access(cmd.Context(), cutoff)
+			found, err := transcriptFor(cmd.Context(), q, stackSources(r))
 			if err != nil {
 				return err
 			}
-			all := r.Merge(logged, hopExchanges(cutoff))
-			var found *inspect.Exchange
-			for i, e := range all {
-				if e.ID == id {
-					found = &all[i]
-					break
-				}
+			var b strings.Builder
+			switch {
+			case found.incident != nil:
+				writeWholeIncident(&b, *found.incident, found.transcript)
+			case found.exchange != nil:
+				writeWholeTranscript(&b, *found.exchange, found.transcript)
+			default:
+				writeWhole(&b, []string{fmt.Sprintf("%s  %s → %s  (no Incident anchors this window; --since does)",
+					found.service, cutoff.Local().Format(time.RFC3339), found.until.Local().Format("15:04:05"))}, found.transcript)
 			}
-			if found == nil {
-				// Which of the two sources came up empty matters: an unreachable
-				// Incident store is why an Incident id would not be found here,
-				// and it is not the developer's window that is wrong.
-				if incErr != nil {
-					return fmt.Errorf("no Exchange %s in the window --since %s covers, and the watcher's Incident store could not be asked (%v) — so an Incident id cannot be found either. Run `proximo doctor`",
-						id, since, incErr)
-				}
-				return fmt.Errorf("no Exchange %s in the window --since %s covers, and no Incident %s the watcher still holds — widen the window, or list them again with `proximo errors` (identities are derived, so they are stable across invocations)",
-					id, since, id)
-			}
-
-			tr := r.JoinOne(cmd.Context(), *found, all, limit)
-			writeWholeTranscript(&b, *found, tr)
 			return writeTranscriptOut(cmd, out, b.String())
 		},
 	}
