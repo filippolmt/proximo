@@ -193,9 +193,11 @@ func (d *dynamicDir) syncRoutes(routed []routedContainer) {
 }
 
 // syncCerts issues one CA-signed certificate per routed container (SANs = that
-// container's hosts), regenerates the Traefik dynamic TLS file listing them all,
-// and removes certs for containers no longer routed. A container's cert is
-// reissued only when its host set changes.
+// container's hosts), regenerates the Traefik dynamic TLS file listing the
+// usable ones, and removes certs for containers no longer routed. A container's
+// cert is reissued when its host set changes, or when its pair is missing or does
+// not load. Without a usable default certificate, the first (sorted) usable local
+// leaf backs the default store, keeping a trusted issuer.
 func (d *dynamicDir) syncCerts(routed []routedContainer, peer *peerMaterial) {
 	if d.caCert == nil {
 		return
@@ -273,22 +275,23 @@ func (p certPair) usable() bool {
 	return err == nil
 }
 
-// write replaces both files or neither: when the certificate cannot be written,
-// the key goes back to what it was.
+// write replaces both files or neither: when the key cannot be written, the
+// certificate goes back to what it was. The certificate goes first because the
+// stale sweeps look for certificates: a key left alone by a kill would stay.
 func (p certPair) write(certPEM, keyPEM []byte) error {
-	oldKey, readErr := os.ReadFile(p.key)
-	if err := atomicWrite(p.key, keyPEM, 0o600); err != nil {
+	oldCert, readErr := os.ReadFile(p.crt)
+	if err := atomicWrite(p.crt, certPEM, 0o644); err != nil {
 		return err
 	}
-	err := atomicWrite(p.crt, certPEM, 0o644)
+	err := atomicWrite(p.key, keyPEM, 0o600)
 	if err == nil {
 		return nil
 	}
 	// Should this fail too, usable tells that the two no longer match.
 	if readErr == nil {
-		_ = atomicWrite(p.key, oldKey, 0o600)
+		_ = atomicWrite(p.crt, oldCert, 0o644)
 	} else {
-		_ = os.Remove(p.key)
+		_ = os.Remove(p.crt)
 	}
 	return err
 }
@@ -347,7 +350,7 @@ func (d *dynamicDir) syncPeerLeaf(rc routedContainer, pair certPair, peer *peerM
 }
 
 // syncDefaultCert issues the nameless default certificate once per watcher
-// start, and again should its files disappear. It reports whether this process
+// start, and again should its pair be missing or not load. It reports whether this process
 // wrote them: a leftover pair from an earlier run may chain to a CA since
 // replaced, so a failed issuance never falls back to it.
 func (d *dynamicDir) syncDefaultCert() bool {
@@ -372,12 +375,12 @@ func (d *dynamicDir) syncDefaultCert() bool {
 
 // writeTLSConfig regenerates proximo-tls.yml from pairs that are usable: every
 // route's leaves, local and peer, and def for the default store, the zero value
-// when there is none. The default store holds the nameless default certificate,
-// never a route's leaf: a name this machine does not serve gets a certificate
+// when there is none. The default store holds the nameless default certificate
+// rather than a route's leaf: a name this machine does not serve gets a certificate
 // that names nothing, rather than another route's names or Traefik's built-in
-// self-signed default. Should the default be missing, the first (sorted) local
-// leaf backs the store instead, keeping a trusted issuer. sniStrict is not used:
-// it is global, and would turn local clients without SNI into handshake failures.
+// self-signed default. Only when it is missing does syncCerts pass a leaf as def.
+// sniStrict is not used: it is global, and would turn local clients without SNI
+// into handshake failures.
 func (d *dynamicDir) writeTLSConfig(def certPair, leaves []certPair) error {
 	tlsPath := filepath.Join(d.path, "proximo-tls.yml")
 	if len(leaves) == 0 && def == (certPair{}) {
@@ -421,9 +424,9 @@ func (d *dynamicDir) removeStaleCerts(active map[string]bool) {
 		if active[safe] {
 			continue
 		}
-		pkey := filepath.Join(d.certs, safe+".key")
-		_ = os.Remove(crt)
-		_ = os.Remove(pkey)
+		pair := d.leafPair(safe)
+		_ = os.Remove(pair.crt)
+		_ = os.Remove(pair.key)
 		delete(d.lastHosts, safe)
 		log.Printf("proximo watcher: removed certificate for %s", safe)
 	}
@@ -439,8 +442,9 @@ func (d *dynamicDir) removeStalePeerLeaves(active map[string]bool) {
 		if active[safe] {
 			continue
 		}
-		_ = os.Remove(crt)
-		_ = os.Remove(filepath.Join(d.certs, safe+peerKeySuffix))
+		pair := d.peerPair(safe)
+		_ = os.Remove(pair.crt)
+		_ = os.Remove(pair.key)
 		delete(d.lastHosts, "peer:"+safe)
 		log.Printf("proximo watcher: removed peer certificate for %s", safe)
 	}

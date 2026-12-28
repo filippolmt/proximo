@@ -1113,10 +1113,10 @@ type routeResolution struct {
 // nativeHost is a host a traefik.* rule on container name matches.
 type nativeHost struct{ name, id, host string }
 
-// nativeCerts groups the native hosts by container, as the entries the
-// dynamic directory issues for: Traefik serves the rule, but only proximo issues certificates.
-// Kept apart from the container's own route, whose hosts exclude them; the id
-// keeps the file name clear of that route's.
+// nativeCerts returns one certificate-only entry per container with native
+// hosts: Traefik serves those rules itself, but only proximo issues certificates.
+// The entry is separate from the container's own route, which does not list these
+// hosts, and is named after the container id so their files never clash.
 func nativeCerts(natives []nativeHost) []routedContainer {
 	var out []routedContainer
 	for _, n := range natives {

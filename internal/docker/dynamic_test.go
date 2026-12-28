@@ -276,17 +276,27 @@ func TestPublishWithNoUsableCertificate(t *testing.T) {
 	if got := tlsConfig(t, d); got != "" {
 		t.Errorf("want no TLS config, got:\n%s", got)
 	}
+}
 
-	// A peer leaf is listed, but does not back the default store.
+// TestPublishPeerLeafNeverBacksTheDefaultStore: a peer leaf is listed, but the
+// default store does not fall back to it.
+func TestPublishPeerLeafNeverBacksTheDefaultStore(t *testing.T) {
+	d := testDir(t)
+	block(t, filepath.Join(d.certs, defaultCertFile))
 	caDir, _ := peerCA(t)
-	shared := bad
-	shared.peer = []string{"bad.shop.studio-01.mesh.internal"}
+	shared := routedContainer{name: "bad", safe: "bad", hosts: []string{badHost}, peer: []string{"bad.shop.studio-01.mesh.internal"}, proximo: true}
 	d.publish(planFor(shared), loadPeerMaterial(caDir))
 	if got := tlsConfig(t, d); !strings.Contains(got, "- certFile: "+filepath.Join(d.certs, "bad"+peerCertSuffix)) || strings.Contains(got, "defaultCertificate") {
 		t.Errorf("want the peer leaf alone:\n%s", got)
 	}
+}
 
-	// The default store falls back to a leaf that is usable, not to the first.
+// TestPublishDefaultFallsBackToAUsableLeaf: the default store falls back to the
+// first leaf that is usable, not to the first route's.
+func TestPublishDefaultFallsBackToAUsableLeaf(t *testing.T) {
+	d := testDir(t)
+	block(t, filepath.Join(d.certs, defaultCertFile))
+	bad := routedContainer{name: "bad", safe: "bad", hosts: []string{badHost}, proximo: true}
 	zed := routedContainer{name: "zed", safe: "zed", hosts: []string{"zed.test"}, proximo: true}
 	d.publish(planFor(bad, zed), nil)
 	if got := tlsConfig(t, d); !strings.Contains(got, "defaultCertificate:\n        certFile: "+filepath.Join(d.certs, "zed.crt")) {
@@ -349,7 +359,8 @@ func TestPublishKeepsThePreviousPair(t *testing.T) {
 
 // TestPublishReplacesBothHalvesOrNeither: when one file of a pair cannot be
 // written, the other keeps what it had, so no certificate is left with another's
-// key.
+// key. The certificate goes first: a process killed between the two leaves no
+// lone key, which the stale sweeps would not find.
 func TestPublishReplacesBothHalvesOrNeither(t *testing.T) {
 	rc := routedContainer{name: "app", safe: "app", hosts: []string{"app.test"}, peer: []string{"app.shop.studio-01.mesh.internal"}, proximo: true}
 	for blocked, other := range map[string]string{
@@ -365,14 +376,28 @@ func TestPublishReplacesBothHalvesOrNeither(t *testing.T) {
 			if fileExists(filepath.Join(d.certs, other)) {
 				t.Errorf("%s was written alone", other)
 			}
+			if got := tlsConfig(t, d); strings.Contains(got, filepath.Join(d.certs, blocked)) || strings.Contains(got, filepath.Join(d.certs, other)) {
+				t.Errorf("the failed pair is referenced:\n%s", got)
+			}
 
 			old := []byte("previous")
 			if err := os.WriteFile(filepath.Join(d.certs, other), old, 0o600); err != nil {
 				t.Fatal(err)
 			}
+			past := time.Now().Add(-time.Hour).Truncate(time.Second)
+			if err := os.Chtimes(filepath.Join(d.certs, other), past, past); err != nil {
+				t.Fatal(err)
+			}
 			d.publish(planFor(rc), peer)
 			if got := mustRead(t, filepath.Join(d.certs, other)); !bytes.Equal(got, old) {
 				t.Errorf("%s was replaced alone", other)
+			}
+			info, err := os.Stat(filepath.Join(d.certs, other))
+			if err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(other, "key") && !info.ModTime().Equal(past) {
+				t.Errorf("%s was written before its certificate", other)
 			}
 			if leftovers, _ := filepath.Glob(filepath.Join(d.certs, "*.tmp-*")); len(leftovers) != 0 {
 				t.Errorf("temp files left: %v", leftovers)

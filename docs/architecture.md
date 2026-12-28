@@ -159,8 +159,9 @@ reload for nothing.
 
 A leaf is listed in the TLS config only when its certificate and key are both on
 disk and match. When one cannot be issued or written, the previous pair stays in
-service, or, with none, the route is served with the default certificate. The
-other routes are unaffected, and the next reconcile tries again. If the TLS
+service, or, with none, the route is served with the default certificate. If that
+one is missing too, the first usable local leaf, another route's, takes its place.
+The other routes are unaffected, and the next reconcile tries again. If the TLS
 config itself cannot be written, no certificate is removed until it can.
 
 Each reconcile:
@@ -180,8 +181,9 @@ Each reconcile:
 5. **Writes Traefik dynamic config** — one HTTP router + service file per
    proximo-labeled container, targeting `http://<container-name>:<port>`. Stale
    files are removed.
-6. **Issues per-container certificates** — reissuing only when a container's host
-   set changes, and removing certs when a container stops being routed.
+6. **Issues per-container certificates** — reissuing when a container's host set
+   changes or its pair is missing or does not load, listing only usable pairs, and
+   removing certs when a container stops being routed.
 
 The backend URL uses the **container name**, not its IP: once Traefik is on the
 container's network, Docker's embedded DNS resolves the name, and names survive
