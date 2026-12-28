@@ -477,8 +477,11 @@ correctly honoured, and the route does not answer on its peer names.
 `proximo status` says which value is missing. With the mesh down, proximo
 cannot tell, and says nothing.
 
-**An unshared route is unreachable from the mesh by construction.** Without the
-label there is no peer route at all, so a colleague who guesses an unshared
+**An unshared route is unreachable from the mesh by construction.** The mesh
+reaches [an entrypoint](architecture.md#the-peer-relay) that serves peer routes
+and nothing else: an unshared route, a TCP route, a native `traefik.*` route and
+the dashboard are not on it, whatever name or `Host` a colleague sends. Without
+the label there is no peer route at all, so a colleague who guesses an unshared
 route's peer name gets exactly what a name nobody declared gets
 ([a shared link fails with a certificate error](troubleshooting.md#a-colleague-sees-a-certificate-error-on-a-shared-link)).
 Removing the label withdraws the peer route at the next reconcile, with no

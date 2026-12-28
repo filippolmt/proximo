@@ -9,8 +9,10 @@ under the machine's TLD. Something has to make the route answer it. The tempting
 answer is to have the transport rewrite `Host` to the `.test` name at its edge, so
 that proximo changes nothing.
 
-**Decision.** proximo writes a **second HTTP router** for a shared route, on the
-existing `websecure` entrypoint, matching the route's peer names. It points at the
+**Decision.** proximo writes a **second HTTP router** for a shared route, matching
+the route's peer names, on the
+[peer entrypoint](0014-the-stack-listens-on-the-loopback.md) — `websecure` until
+[#246](https://github.com/filippolmt/proximo/issues/246). It points at the
 **same service** as the local router and carries the **same middleware chain**.
 `Host` is never rewritten, on any layer.
 
@@ -61,7 +63,10 @@ components.
 **A dedicated entrypoint bound to the mesh address**, so "this request came from a
 colleague" would be a property of the listener. Rejected: Traefik runs in a
 container and cannot see the host's mesh interface, so it would need a second
-published port and a host-side bind.
+published port and a host-side bind. (Since
+[ADR 0014](0014-the-stack-listens-on-the-loopback.md) the peer relay holds the
+mesh address, so the entrypoint exists with neither: the relay copies to it over
+the Stack network.)
 
 **A mesh client inside the stack**, or a routing peer advertising the Docker
 network. Rejected on ownership: proximo would own mesh enrolment, which belongs to

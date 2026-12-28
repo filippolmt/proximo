@@ -65,8 +65,17 @@ make e2e        # install + start the whoami demo + open https://whoami.test
 make e2e-inspect    # prove Inspection end to end against the running stack
 make e2e-transcript # prove the Transcript end to end (real access log, real log stream)
 make e2e-incident   # prove Incidents end to end (real Docker event stream, routeless worker)
+make e2e-peer       # prove the mesh reaches shared routes and nothing else (no stack needed)
 make e2e-down   # stop demo + uninstall
 ```
+
+`make e2e-peer` ([`hack/e2e-peer/run.sh`](../hack/e2e-peer/run.sh)) is the
+exception: it needs no stack and touches none on this host. The sharing machine is
+a Docker daemon in a privileged container, enrolled by the
+[lab ceremony](../hack/netbird-lab/ceremony.sh), and the colleague is a second
+container on the same network. It checks what the peer relay serves and what it
+refuses, then again after `proximo config subnet`, and removes what it created.
+It pulls every image afresh, so it needs the network.
 
 ## Local source builds
 
