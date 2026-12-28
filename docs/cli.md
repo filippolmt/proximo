@@ -566,8 +566,8 @@ configured a peer value ([constraint 9](sharing.md#constraints)).
 | --- | --- | --- | --- | --- |
 | `peer-intermediate` | The machine's intermediate is valid for at least 30 more days | — | no intermediate installed, or `machine` or `peer-suffix` unset | `proximo config csr` |
 | `peer-routes` | Every shared route is served on its peer names | `stack` | `machine` or `peer-suffix` unset | the `proximo config` command for the first missing value, else `docker inspect <container>` |
-| `peer-dns` | The proximo DNS server answers the Peer suffix | `stack` | `machine` or `peer-suffix` unset, or `address` unset or not IPv4 | `proximo up` |
-| `peer-relay` | Traefik answers TLS on the mesh address, through the peer relay | `stack` | `machine` or `peer-suffix` unset, or `address` unset or not IPv4 | `proximo up` |
+| `peer-dns` | The proximo DNS server answers the Peer suffix | `stack` | `machine` or `peer-suffix` unset, `address` unset or not IPv4, or the machine cannot reach its own mesh address | `proximo up` |
+| `peer-relay` | Traefik answers TLS on the mesh address, through the peer relay | `stack` | `machine` or `peer-suffix` unset, `address` unset or not IPv4, or the machine cannot reach its own mesh address | `proximo up` |
 | `mesh` | This machine's peer names resolve through the system resolver | `peer-dns` | only by inheritance from `peer-dns` | the configured `mesh-remedy`, else `scutil --dns` (macOS) / `resolvectl status` (Linux) |
 
 - **`peer-intermediate`** Fails under 30 days and when expired, so `doctor` exits
@@ -592,6 +592,17 @@ configured a peer value ([constraint 9](sharing.md#constraints)).
   question. Traefik listens on the loopback only, so this is the path a
   colleague's browser takes. Its Detail says whether the address is held, as
   `peer-dns`'s does.
+- **Both are Skipped on a machine that cannot reach its own mesh address**, as on
+  macOS with NetBird. They go from the host to that address, a path no colleague
+  takes, so there the environment cannot answer. proximo concludes it only when
+  the query timed out, an interface holds the address, and a TCP connection to the
+  same address on a port nobody holds (`1`) times out as well; one that is refused
+  means the machine reaches itself, and the failure is real. Before skipping it
+  asks Docker whether that service is running and published on `<address>`, and
+  fails with `proximo up` when it is not. The Detail gives the command that asks
+  from another machine on the mesh. Two limits: a service that is published but
+  wedged is skipped there, not failed, and a firewall that silently drops the
+  second connection could look the same.
 - **`mesh`** asks the **system** resolver for the same sentinel and requires the
   configured `<address>`. That one lookup walks the whole local chain: system
   resolver, the mesh's routing of the subtree, this machine's address on 5354,
@@ -602,8 +613,9 @@ configured a peer value ([constraint 9](sharing.md#constraints)).
 `peer-dns` and `mesh` are one answer, as `dns-server` and `dns-resolver` are:
 `peer-dns` failing means proximo does not answer on the mesh address; `peer-dns`
 passing and `mesh` failing means proximo answers and the mesh does not route the
-suffix to it. A publishing machine that is not itself a resolving peer fails
-`mesh` while others can reach it; that cause has a section of its own.
+suffix to it. `peer-dns` skipped skips `mesh` too. A publishing machine that is
+not itself a resolving peer fails `mesh` while others can reach it; that cause
+has a section of its own.
 
 `stack` never fails for a peer problem: neither peer service is one of the
 stack's core services. There is **no Check that a shared route is reachable**:

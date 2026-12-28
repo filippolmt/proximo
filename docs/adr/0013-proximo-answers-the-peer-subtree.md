@@ -76,13 +76,23 @@ the listener on the LAN.
 - **A machine that is off stops answering for its names**, instead of something
   else answering with a stale address.
 - **The operator's order matters.** proximo answers on the port first; the mesh's
-  routing of the subtree is created after `doctor`'s `peer-dns` passes. Created
-  first, it would exist with the right flags and resolve nothing.
+  routing of the subtree is created after `doctor`'s `peer-dns` passes or, where it is
+  skipped, after `dig` gets the right answer from another machine.
+  Created first, it would exist with the right flags and resolve nothing.
 - **`doctor` can state that peer names resolve** without reaching another machine:
   `peer-dns` asks the listener directly, `mesh` asks the system resolver, and the
   pair splits "proximo does not answer" from "the mesh does not route" — the same
   pair `dns-server` and `dns-resolver` form for `.test`. Neither of those two
   changes, configured or not.
+- **Where a machine cannot reach its own mesh address, `peer-dns` is skipped**
+  ([#144](https://github.com/filippolmt/proximo/issues/144)), and `mesh` behind it.
+  Seen on macOS with NetBird. The query takes a path no colleague takes, so a
+  failure would blame a working service and a pass would claim what was not
+  measured. The proof is a second timeout, on a port of that address nobody holds,
+  never the platform or the mesh client; and Docker must first say that the service
+  is running and published there. Querying inside the container instead was
+  rejected: it proves the process, not a colleague's path. A service that is
+  published but wedged is therefore skipped on such a machine.
 - **The mesh's access policy admits port 5354, UDP and TCP, to the publishing
   machines**, beside 443.
 - **`up` never fails for the peer listener.** When it cannot start, `up` warns,

@@ -35,6 +35,7 @@ proximo doctor || true
 
 cat <<EOF
 
-Done. peer-dns must pass before the nameserver group is created; mesh fails
+Done. peer-dns must pass before the nameserver group is created, or, where it
+is skipped, the dig it prints must answer from another machine; mesh does not pass
 until then. Copy $lab/team-root.crt to the colleague's machine.
 EOF

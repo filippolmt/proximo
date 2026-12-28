@@ -39,8 +39,9 @@ key, runs `proximo trust` and `proximo up`, then `proximo doctor`. Expected:
 `peer-intermediate`, `peer-routes` and `peer-dns` pass; `mesh` fails, because nothing routes
 the subtree yet.
 
-On macOS with NetBird, `peer-dns` fails with an i/o timeout although the service works: the
-machine cannot reach its own mesh address ([#144](https://github.com/filippolmt/proximo/issues/144)).
+On macOS with NetBird, `peer-dns` and `peer-relay` are skipped, and `mesh` behind them: the
+machine cannot reach its own mesh address
+([why](../../docs/troubleshooting.md#proximo-does-not-answer-on-the-mesh-address)).
 Query it from B instead, and treat that answer as the gate for the nameserver group:
 
 ```sh
@@ -59,12 +60,14 @@ In the NetBird dashboard, in this order:
    else. A `Default` allow-all policy still admits everything: while it is enabled, the
    policy is not what is being measured. Disabling it affects every other peer on the
    account, so decide that before the lab, not during it.
-3. **Nameserver group**, created **only now that `peer-dns` passes**: domain
+3. **Nameserver group**, created **only now that `peer-dns` passes**, or that B
+   gets the answer above: domain
    `studio-01.mesh.internal`, nameserver `<A-ip>` port **5354**, **primary off**,
    **search domains off**, distributed to `proximo-lab`. Confirm the three values after
    saving: an omitted field can default to port 53 or primary on.
 
-On A, `proximo doctor`: `mesh` passes, and `https://<name>.test` still answers (constraint 6).
+On A, `proximo doctor`: `mesh` passes, or stays skipped behind `peer-dns`, and
+`https://<name>.test` still answers (constraint 6).
 
 ## 3. Enrol B
 
@@ -103,11 +106,11 @@ Each item is ticked on the issue with what was seen, including the connection ty
    `ip -4 addr show wt0` lists `<B-ip>`. Then `proximo config unset address`.
 5. **Mesh down at `proximo up`.** On A: `proximo down`, `netbird down`, `proximo up`,
    `netbird up`. Wait for the client to connect, then `proximo doctor`: `peer-dns` passes
-   with no further command.
+   with no further command. Where it is skipped, B's `dig` answers instead.
 6. **Mesh dropping under a running peer DNS service.** On A with the stack up:
    `netbird down`, `netbird up`, then `proximo doctor`, and on B
    `resolvectl query proximo-doctor.studio-01.mesh.internal`. If `peer-dns` stays failed,
-   record it: widening the watcher's restart is a new decision
+   or B gets no answer, record it: widening the watcher's restart is a new decision
    ([ADR 0013](../../docs/adr/0013-proximo-answers-the-peer-subtree.md)).
 7. **One nameless certificate.** On B, for an unshared name and an invented one:
 

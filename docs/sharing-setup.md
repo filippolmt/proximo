@@ -119,7 +119,9 @@ Once per machine, in this order:
    dig @<mesh-ip> -p 5354 proximo-doctor.studio-01.mesh.internal +short   # <mesh-ip>
    ```
 
-   On macOS `peer-dns` can fail on the sharing machine itself while this answers
+   This is the go-ahead for the next step. On macOS `peer-dns` can be skipped on the
+   sharing machine, which cannot reach its own mesh address, and then nothing else
+   says that the service answers
    ([proximo does not answer on the mesh address](troubleshooting.md#proximo-does-not-answer-on-the-mesh-address)).
 6. **Only then** the mesh operator adds `studio-01 → <mesh-ip>` to the map. An
    entry created earlier looks live and resolves nothing.

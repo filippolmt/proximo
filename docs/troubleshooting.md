@@ -836,16 +836,28 @@ complete a TLS handshake on `<address>:443`. The causes are the same for both:
   once the address appears; `proximo up` retries now.
 - The stack's watcher is down, so nothing retries: `proximo up`.
 - `config address` is not this machine's address on the mesh.
-- **On macOS, the machine cannot reach its own mesh address**, and the Detail
-  says the address is held by an interface. The query from the machine to itself
-  times out although colleagues get an answer
-  ([#144](https://github.com/filippolmt/proximo/issues/144)). Ask from another
-  machine on the mesh: `dig @<address> -p 5354 proximo-doctor.<machine>.<suffix>`
-  for `peer-dns`, `openssl s_client -connect <address>:443 -servername
-  proximo-doctor.<machine>.<suffix>` for `peer-relay`.
+- The service is not running, or not published on the address (the Detail says
+  so): `proximo up`.
 
-Until this passes, the nameserver group that routes the subtree to this machine
-resolves nothing — which is why it is created only after this passes.
+**Skipped, because this machine cannot reach its own mesh address.** Seen on
+macOS with NetBird: a connection from the machine to its own mesh address times out,
+although colleagues get an answer. The service is running and published, and only
+another machine on the mesh can say whether it answers. Run there the command the
+Detail prints:
+
+- `peer-dns`: `dig @<address> -p 5354 proximo-doctor.<machine>.<suffix> +short`
+  prints `<address>`.
+- `peer-relay`: `openssl s_client -connect <address>:443 -servername
+  proximo-doctor.<machine>.<suffix>` prints a certificate.
+
+No answer there is a real failure, which the skip can hide: a service that is
+published but wedged is skipped too, and so is one behind a firewall on this
+machine that silently drops the connection proximo tries. `proximo down`, then
+`proximo up`, starts it afresh.
+
+Until the peer DNS service answers, the nameserver group that routes the subtree
+to this machine resolves nothing — which is why it is created only after
+`peer-dns` passes or, when it is skipped, after the `dig` above answers.
 
 ## This machine's peer names do not resolve
 
