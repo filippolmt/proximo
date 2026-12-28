@@ -600,7 +600,9 @@ configured a peer value ([constraint 9](sharing.md#constraints)).
   means the machine reaches itself, and the failure is real. Before skipping it
   asks Docker whether that service is running and published on `<address>`, and
   fails with `proximo up` when it is not. The Detail gives the command that asks
-  from another machine on the mesh. Two limits: a service that is published but
+  from another machine on the mesh
+  ([what to do with it](troubleshooting.md#proximo-does-not-answer-on-the-mesh-address)).
+  Two limits: a service that is published but
   wedged is skipped there, not failed, and a firewall that silently drops the
   second connection could look the same.
 - **`mesh`** asks the **system** resolver for the same sentinel and requires the

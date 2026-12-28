@@ -839,21 +839,18 @@ complete a TLS handshake on `<address>:443`. The causes are the same for both:
 - The service is not running, or not published on the address (the Detail says
   so): `proximo up`.
 
-**Skipped, because this machine cannot reach its own mesh address.** Seen on
-macOS with NetBird: a connection from the machine to its own mesh address times out,
-although colleagues get an answer. The service is running and published, and only
-another machine on the mesh can say whether it answers. Run there the command the
-Detail prints:
+**Skipped, because this machine cannot reach its own mesh address.** Only another
+machine on the mesh can say whether the service answers
+([when proximo skips, and what the skip can hide](cli.md#the-peer-checks)). Run
+there the command the Detail prints:
 
 - `peer-dns`: `dig @<address> -p 5354 proximo-doctor.<machine>.<suffix> +short`
   prints `<address>`.
 - `peer-relay`: `openssl s_client -connect <address>:443 -servername
   proximo-doctor.<machine>.<suffix>` prints a certificate.
 
-No answer there is a real failure, which the skip can hide: a service that is
-published but wedged is skipped too, and so is one behind a firewall on this
-machine that silently drops the connection proximo tries. `proximo down`, then
-`proximo up`, starts it afresh.
+No answer there is a real failure: `proximo down`, then `proximo up`, starts the
+service afresh.
 
 Until the peer DNS service answers, the nameserver group that routes the subtree
 to this machine resolves nothing — which is why it is created only after

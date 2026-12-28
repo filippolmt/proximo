@@ -92,7 +92,11 @@ the listener on the LAN.
   never the platform or the mesh client; and Docker must first say that the service
   is running and published there. Querying inside the container instead was
   rejected: it proves the process, not a colleague's path. A service that is
-  published but wedged is therefore skipped on such a machine.
+  published but wedged is therefore skipped on such a machine. This is the one
+  exception to [ADR 0004](0004-checks-report-remedies.md#consequences)'s rule that a
+  check that runs out of time fails: here the timeout is shown to come from the
+  path, not from the service. `peer-relay` shares it
+  ([ADR 0014](0014-the-stack-listens-on-the-loopback.md#consequences)).
 - **The mesh's access policy admits port 5354, UDP and TCP, to the publishing
   machines**, beside 443.
 - **`up` never fails for the peer listener.** When it cannot start, `up` warns,

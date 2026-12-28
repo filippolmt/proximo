@@ -101,7 +101,9 @@ JSON outward today. Adding it later breaks nothing.
   check, and a check from having no explanation.
 - **A check that runs out of time fails; it does not skip.** `resolvectl` against a
   broken VPN never returns, and that is precisely the machine `doctor` exists for.
-  A diagnostic tool that hangs is worse than one that is wrong.
+  A diagnostic tool that hangs is worse than one that is wrong. One exception, for
+  `peer-dns` and `peer-relay`:
+  [ADR 0013](0013-proximo-answers-the-peer-subtree.md#consequences).
 - **Any failure exits non-zero, route failures included.** A route failure is the
   developer's own container rather than proximo, but an exit code that needs a
   rule to interpret is worse than one that does not.
