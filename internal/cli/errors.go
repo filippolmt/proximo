@@ -9,7 +9,6 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
-	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -71,133 +70,36 @@ func newErrorsCmd() *cobra.Command {
 			}
 			defer closeDocker()
 
-			logged, err := r.Access(cmd.Context(), cutoff)
+			a, err := answerTo(cmd.Context(), question{
+				host: host, service: serviceWant, since: cutoff, limit: limit, all: all,
+			}, stackSources(r))
 			if err != nil {
 				return err
-			}
-			// The window is every Exchange the sources hold; the listing is the
-			// subset asked for. Overlaps are counted against the window, because
-			// a request that interleaved its lines with this one did so whether or
-			// not the filter kept it.
-			window := r.Merge(logged, hopExchanges(cutoff))
-			// The second source, asked for everything it holds rather than for
-			// --since: the left edge of the window an Incident fixes is the
-			// *previous* Incident of that service, which is very often older than
-			// the window being listed. Fetching only --since would leave the
-			// oldest listed Incident with no predecessor and an unbounded left
-			// edge — for a container the restart policy reuses, that quotes every
-			// earlier lifetime, which is the failure the window exists to prevent.
-			// The listing itself is windowed below, by SelectIncidents.
-			//
-			// Its failure is reported rather than swallowed: an absent Incident and
-			// an unreachable Incident store look the same from here, and one of
-			// them hides a restart-looping worker.
-			listing, incErr := docker.IncidentsFromStack(cmd.Context(), 0)
-			var service docker.Service
-			if serviceWant != "" {
-				if service, err = resolveService(serviceWant, r.Services(), listing.Incidents); err != nil {
-					return err
-				}
-			}
-
-			// Whether an Exchange arrived on a peer name is read off this
-			// machine's subtree; nothing about the client is read. Unconfigured,
-			// nothing is one.
-			// A configuration that cannot be read degrades to no peer names:
-			// this command serves .test, and sharing must never break it.
-			var peer docker.PeerNames
-			cfg, cfgErr := config.Peek()
-			if cfgErr == nil {
-				peer = docker.PeerNames{Machine: cfg.Machine, Suffix: cfg.PeerSuffix}
-			}
-			markPeer(window, peer)
-			exchanges := inspect.Select(window, host, cutoff, limit, !all)
-			grouped := byService(r, exchanges)
-			if service != "" {
-				exchanges = grouped[service]
-			}
-			// An Incident carries no host, so a --host narrows it by the service
-			// that served that host's requests rather than dropping every one.
-			var narrowed map[docker.Service]bool
-			if host != "" {
-				narrowed = servicesServing(grouped)
-			}
-			incidents := docker.SelectIncidents(listing.Incidents, docker.IncidentQuery{
-				Service: service, Services: narrowed, Since: cutoff, Limit: limit,
-			})
-
-			quoted := r.Join(cmd.Context(), quotable(exchanges), window, transcript.DefaultLimit)
-			for id, tr := range quoteIncidents(cmd.Context(), r, incidents, listing.Incidents, transcript.DefaultLimit) {
-				quoted[id] = tr
-			}
-			rows := mergeRows(exchanges, incidents)
-
-			// Every notice applies whether the listing is empty or not, and
-			// whether it is read by a person or parsed: an agent asking with
-			// --json is the reader that will never run `proximo doctor` on its own.
-			notes := listingNotes(cmd.Context(), host, len(rows) == 0)
-			if host != "" {
-				serviceOf := func(ex []inspect.Exchange) []string {
-					var names []string
-					for s := range byService(r, ex) {
-						names = append(names, string(s))
-					}
-					slices.Sort(names)
-					return names
-				}
-				if note := peerExclusionNote(window, host, cfg.TLD, peer, cutoff, all, serviceOf); note != "" {
-					notes = append(notes, note)
-				}
-			}
-			if note := incidentsNote(cmd.Context(), incErr); note != "" {
-				notes = append(notes, note)
-			}
-			if note := watcherRestartNote(listing, len(incidents) == 0); note != "" {
-				notes = append(notes, note)
-			}
-			// The readings for a named service, taken whether or not the listing
-			// has anything to show: an Incident answers *what happened* and a
-			// Reading *how it is now*, and the second does not stop having an
-			// answer because the first has one.
-			var readings []docker.Reading
-			if service != "" {
-				readings = r.ReadingsOf(cmd.Context(), service)
-				if len(readings) == 0 {
-					notes = append(notes, noReadingNote(service))
-				}
 			}
 
 			if asJSON {
 				enc := json.NewEncoder(out)
 				enc.SetIndent("", "  ")
-				return enc.Encode(struct {
-					Exchanges   []inspect.Exchange               `json:"exchanges"`
-					Incidents   []docker.Incident                `json:"incidents"`
-					Transcripts map[string]transcript.Transcript `json:"transcripts"`
-					Notes       []string                         `json:"notes,omitempty"`
-					// Omitted entirely when nothing was read, so an invocation that
-					// named no service carries no "readings" member at all rather
-					// than one an agent would have to second-guess.
-					Readings []docker.Reading `json:"readings,omitempty"`
-				}{exchanges, incidents, quoted, notes, readings})
+				return enc.Encode(a)
 			}
-			for _, n := range notes {
+			for _, n := range a.Notes {
 				fmt.Fprintln(out, n)
 			}
+			rows := mergeRows(a.Exchanges, a.Incidents)
 			if len(rows) == 0 {
-				writeNothingFound(out, all, host, service)
-				writeReadings(out, readings)
-				writeRefusal(out, readings)
+				writeNothingFound(out, all, host, a.service)
+				writeReadings(out, a.Readings)
+				writeRefusal(out, a.Readings)
 				return nil
 			}
 			show := warnAndAbove
 			if all {
 				show = everything
 			}
-			writeListing(out, rows, quoted, show)
+			writeListing(out, rows, a.Transcripts, show)
 			// No writeRefusal: this listing found something, so there is no
 			// silence here to be misread as *all fine*.
-			writeReadings(out, readings)
+			writeReadings(out, a.Readings)
 			return nil
 		},
 	}
@@ -590,16 +492,16 @@ func hopExchanges(since time.Time) []inspect.Exchange {
 // the reader is an agent that will never run `proximo doctor` on its own, and
 // sending it to a second command to learn a one-word answer is a silence with a
 // footnote rather than a named cause.
-func listingNotes(ctx context.Context, host string, empty bool) []string {
+func listingNotes(ctx context.Context, s sources, host string, empty bool) []string {
 	var notes []string
-	if warning := contestedHostWarning(ctx, host); warning != "" {
+	if warning := s.contestedHost(ctx, host); warning != "" {
 		notes = append(notes, warning)
 	}
 	// Asked only when there is nothing to show: it is a Docker round trip, and
 	// version skew is the one cause of an empty listing that has nothing to do
 	// with the developer's code.
 	if empty {
-		if on, err := docker.StackRecordsAccessLog(ctx); err == nil && !on {
+		if on, err := s.accessLogged(ctx); err == nil && !on {
 			notes = append(notes, warnPrefix+"This stack records no access log, so no route produces an Exchange. That is why this is empty — version skew, not an absence of errors. Run `proximo update` (`proximo doctor` reports it as a failed Check too).")
 		}
 	}
