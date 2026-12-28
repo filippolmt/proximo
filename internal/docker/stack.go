@@ -333,10 +333,51 @@ func CanonicalImage() string {
 func compose(stackDir string, args ...string) error {
 	cmd := exec.Command("docker", append([]string{"compose"}, args...)...)
 	cmd.Dir = stackDir
+	cmd.Env = append(cmd.Environ(), "COMPOSE_PROGRESS="+composeProgress(isTerminal(os.Stdout) && isTerminal(os.Stderr)))
 	cmd.Stdin = os.Stdin
 	cmd.Stdout = os.Stdout
-	cmd.Stderr = os.Stderr
-	return cmd.Run()
+	var tail tailBuffer
+	cmd.Stderr = io.MultiWriter(os.Stderr, &tail)
+	if err := cmd.Run(); err != nil {
+		return composeError{err, string(tail)}
+	}
+	return nil
+}
+
+// composeProgress is the COMPOSE_PROGRESS a command runs with. Compose picks
+// its live display by looking for a terminal on its stderr, which is now the
+// pipe that captures it, so proximo looks in its place. An explicit choice
+// wins, and Compose refuses "tty" when ANSI is disabled.
+func composeProgress(terminal bool) string {
+	progress := os.Getenv("COMPOSE_PROGRESS")
+	if terminal && (progress == "" || progress == "auto") && os.Getenv("COMPOSE_ANSI") != "never" {
+		return "tty"
+	}
+	return progress
+}
+
+// isTerminal reports whether f is a terminal. The null device is a character
+// device too, and a build told to draw on it fails.
+func isTerminal(f *os.File) bool {
+	info, err := f.Stat()
+	if err != nil || info.Mode()&os.ModeCharDevice == 0 {
+		return false
+	}
+	null, err := os.Stat(os.DevNull)
+	return err != nil || !os.SameFile(info, null)
+}
+
+// tailBuffer keeps the last stderrTail bytes written to it.
+type tailBuffer []byte
+
+const stderrTail = 8 << 10
+
+func (b *tailBuffer) Write(p []byte) (int, error) {
+	*b = append(*b, p...)
+	if over := len(*b) - stderrTail; over > 0 {
+		*b = append((*b)[:0], (*b)[over:]...)
+	}
+	return len(p), nil
 }
 
 // Composer runs a docker compose subcommand in a materialized stack directory.
@@ -349,12 +390,21 @@ type Composer interface {
 }
 
 // execComposer is the production Composer: it runs `docker compose` with the
-// working directory and inherited stdio that compose() configures.
+// working directory and stdio that compose() configures.
 type execComposer struct{}
 
 func (execComposer) Compose(stackDir string, args ...string) error {
 	return compose(stackDir, args...)
 }
+
+// composeError is a failed Compose command with the end of what it wrote on
+// stderr. The text stays out of Error(): the terminal already showed it.
+type composeError struct {
+	error
+	stderr string
+}
+
+func (e composeError) Unwrap() error { return e.error }
 
 // defaultComposer is the Composer used by the exported bring-up/teardown
 // entrypoints. Tests drive the unexported variants with a fake instead.
@@ -573,10 +623,8 @@ func (r coreRun) onto(cfg config.Config) (string, error) {
 
 // rollBack converges back onto old after moving to cfg.Subnet failed with
 // moveErr — typically Docker refusing the new network after Compose removed
-// the old one, or the down itself failing. Compose returns only an exit
-// status, with Docker's line already on the terminal, so the cause cannot be
-// told apart here: the message names the subnet as a possible cause, never as
-// the diagnosis. It returns the stack directory when
+// the old one, or the down itself failing. Only a refusal gets the Remedy of
+// another subnet, which cures nothing else. It returns the stack directory when
 // the stack is back up, and always an error. A missing stack image or a stack
 // that could not be written is no network problem and would fail the rollback
 // too, so either keeps its own error and Remedy.
@@ -586,11 +634,24 @@ func (r coreRun) rollBack(cfg config.Config, old string, moveErr error) (string,
 	}
 	want := cfg.Subnet
 	cfg.Subnet = old
+	failed, remedy := "the stack could not converge onto "+want, ""
+	if subnetRefused(moveErr) {
+		failed = "Docker refused " + want + ": it overlaps another Docker network"
+		remedy = " Move the stack elsewhere.\nRemedy: proximo config subnet <cidr>"
+	}
 	dir, err := r.onto(cfg)
 	if err != nil {
-		return "", fmt.Errorf("%w\n\nthe stack could not converge onto %s, and converging it back onto %s failed too: %v\nthe stack is down. If Docker's line above refuses the subnet, move it elsewhere.\nRemedy: proximo config subnet <cidr>", moveErr, want, old, err)
+		return "", fmt.Errorf("%w\n\n%s, and converging the stack back onto %s failed too: %v\nthe stack is down.%s", moveErr, failed, old, err, remedy)
 	}
-	return dir, fmt.Errorf("%w\n\nthe stack could not converge onto %s; it is back on %s. If Docker's line above refuses the subnet (Pool overlaps …), move it elsewhere.\nRemedy: proximo config subnet <cidr>", moveErr, want, old)
+	return dir, fmt.Errorf("%w\n\n%s; the stack is back on %s.%s", moveErr, failed, old, remedy)
+}
+
+// subnetRefused reports whether err is Compose failing because Docker refused
+// the network's subnet. The text is ErrPoolOverlap in moby's
+// daemon/libnetwork/ipamapi, which reaches the CLI as nothing but this line.
+func subnetRefused(err error) bool {
+	var ce composeError
+	return errors.As(err, &ce) && strings.Contains(ce.stderr, "Pool overlaps with other one on this address space")
 }
 
 // stackQueryTimeout bounds each Docker question converge asks before it runs:
