@@ -1,5 +1,5 @@
 BINARY := proximo
-PKG := github.com/filippolmt/proximo
+MODULE := github.com/filippolmt/proximo
 VERSION ?= dev
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo none)
 DATE    ?= $(shell date -u +%Y-%m-%dT%H:%M:%SZ)
@@ -22,9 +22,9 @@ DOCKER_FLAGS := --rm -v "$(CURDIR)":/src -w /src \
 	-e CGO_ENABLED=0
 
 LDFLAGS := -s -w \
-	-X $(PKG)/internal/version.Version=$(VERSION) \
-	-X $(PKG)/internal/version.Commit=$(COMMIT) \
-	-X $(PKG)/internal/version.Date=$(DATE)
+	-X $(MODULE)/internal/version.Version=$(VERSION) \
+	-X $(MODULE)/internal/version.Commit=$(COMMIT) \
+	-X $(MODULE)/internal/version.Date=$(DATE)
 
 DEMO_COMPOSE := examples/whoami/docker-compose.yml
 DEMO_URL     := https://whoami.test
