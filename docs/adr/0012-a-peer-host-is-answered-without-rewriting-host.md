@@ -39,7 +39,8 @@ existing `websecure` entrypoint, matching the route's peer names. It points at t
 - **proximo stays unaware that a mesh exists.** Traefik already publishes `:443`
   on every interface, the mesh client runs on the host, and Docker Desktop's
   forwarder serves the mesh interface. proximo calls no mesh API and names no
-  vendor.
+  vendor. (Since [ADR 0014](0014-the-stack-listens-on-the-loopback.md) Traefik
+  listens on the loopback only, and the peer relay serves the mesh address.)
 - **HTTP routes only.** An SNI route has no HTTP layer for a peer router to be, and
   a `passthrough` backend cannot present a peer certificate.
 

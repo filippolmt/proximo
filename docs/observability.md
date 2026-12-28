@@ -147,7 +147,7 @@ flowchart TD
     end
     subgraph norequest ["Without a request"]
         incident["Incident"]
-        before["Window: from the Service's previous Incident to this one"]
+        before["Window: up to this Incident, from the Service's previous one if any"]
         alone["Transcript"]
         incident -->|"fixes"| before
         before -->|"cuts the container's output into"| alone

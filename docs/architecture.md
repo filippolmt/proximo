@@ -116,7 +116,7 @@ default pool: `10.101.0.0/24` unless moved with
 [`proximo config subnet`](cli.md#proximo-config-subnet), passed to Compose as
 `PROXIMO_SUBNET` in the stack's `.env`. A converge that finds the network on
 another subnet takes the stack down and recreates it, and goes back to the old
-subnet if Docker refuses the new one
+subnet if that fails, as when Docker refuses the new one
 ([ADR 0009](adr/0009-the-stack-declares-its-own-address-space.md)).
 
 An opt-in **observability profile** (`up --observability`) adds two more services
@@ -218,7 +218,7 @@ flowchart TD
     plan --> nets
     nets --> dynamic
     subgraph dynamic ["Dynamic directory"]
-        routers["Write router files, remove stale ones"]
+        routers["Hash passwords, write router files, remove stale ones"]
         certs["Issue certificates missing or not current"]
         tls["Write the TLS config that lists them"]
         stale["Remove stale certificates"]

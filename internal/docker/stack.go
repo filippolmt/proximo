@@ -634,16 +634,16 @@ func (r coreRun) rollBack(cfg config.Config, old string, moveErr error) (string,
 	}
 	want := cfg.Subnet
 	cfg.Subnet = old
-	failed, remedy := "the stack could not converge onto "+want, ""
+	reason, advice := "the stack could not converge onto "+want, ""
 	if subnetRefused(moveErr) {
-		failed = "Docker refused " + want + ": it overlaps another Docker network"
-		remedy = " Move the stack elsewhere.\nRemedy: proximo config subnet <cidr>"
+		reason = "Docker refused " + want + ": it overlaps another Docker network"
+		advice = " Move the stack elsewhere.\nRemedy: proximo config subnet <cidr>"
 	}
 	dir, err := r.onto(cfg)
 	if err != nil {
-		return "", fmt.Errorf("%w\n\n%s, and converging the stack back onto %s failed too: %v\nthe stack is down.%s", moveErr, failed, old, err, remedy)
+		return "", fmt.Errorf("%w\n\n%s, and converging the stack back onto %s failed too: %v\nthe stack is down.%s", moveErr, reason, old, err, advice)
 	}
-	return dir, fmt.Errorf("%w\n\n%s; the stack is back on %s.%s", moveErr, failed, old, remedy)
+	return dir, fmt.Errorf("%w\n\n%s; the stack is back on %s.%s", moveErr, reason, old, advice)
 }
 
 // subnetRefused reports whether err is Compose failing because Docker refused
