@@ -367,7 +367,7 @@ healthy)` rather than as a working URL.
 
 ## A request header or path never reaches the container
 
-Traefik's entry points drop and reject two request shapes before any route sees
+Traefik's entrypoints drop and reject two request shapes before any route sees
 them:
 
 - **A header whose name holds anything but letters, digits and `-`** —
@@ -853,8 +853,8 @@ No answer there is a real failure: `proximo down`, then `proximo up`, starts the
 service afresh.
 
 Until the peer DNS service answers, the nameserver group that routes the subtree
-to this machine resolves nothing — which is why it is created only after
-`peer-dns` passes or, when it is skipped, after the `dig` above answers.
+to this machine resolves nothing — which is why it waits for
+[the go-ahead](sharing-setup.md#enrolling-a-sharing-machine).
 
 ## This machine's peer names do not resolve
 

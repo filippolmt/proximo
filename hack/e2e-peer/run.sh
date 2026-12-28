@@ -157,7 +157,7 @@ verify() {
 	served "authed.$peer without it is a 401" '^401$' relay_get "authed.$peer" $team "https://authed.$peer/"
 	served "inspected.$peer carries the agent" data-proximo-exchange \
 		relay_get "inspected.$peer" $team "https://inspected.$peer/"
-	served "the entry point's hardening: a %00 is a 400" '^400$' \
+	served "the entrypoint's hardening: a %00 is a 400" '^400$' \
 		relay_get "shared.$peer" $team "https://shared.$peer/%00"
 
 	echo "==> over the relay, nothing else does"

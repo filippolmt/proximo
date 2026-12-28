@@ -76,8 +76,8 @@ the listener on the LAN.
 - **A machine that is off stops answering for its names**, instead of something
   else answering with a stale address.
 - **The operator's order matters.** proximo answers on the port first; the mesh's
-  routing of the subtree is created after `doctor`'s `peer-dns` passes or, where it is
-  skipped, after `dig` gets the right answer from another machine.
+  routing of the subtree is created after, on
+  [the go-ahead of the setup steps](../sharing-setup.md#enrolling-a-sharing-machine).
   Created first, it would exist with the right flags and resolve nothing.
 - **`doctor` can state that peer names resolve** without reaching another machine:
   `peer-dns` asks the listener directly, `mesh` asks the system resolver, and the
@@ -88,11 +88,10 @@ the listener on the LAN.
   ([#144](https://github.com/filippolmt/proximo/issues/144)), and `mesh` behind it.
   Seen on macOS with NetBird. The query takes a path no colleague takes, so a
   failure would blame a working service and a pass would claim what was not
-  measured. The proof is a second timeout, on a port of that address nobody holds,
-  never the platform or the mesh client; and Docker must first say that the service
-  is running and published there. Querying inside the container instead was
-  rejected: it proves the process, not a colleague's path. A service that is
-  published but wedged is therefore skipped on such a machine. This is the one
+  measured. The machine is recognised by
+  [what it can reach](../cli.md#the-peer-checks), never by the platform or the mesh
+  client. Querying inside the container instead was rejected: it proves the process,
+  not a colleague's path. This is the one
   exception to [ADR 0004](0004-checks-report-remedies.md#consequences)'s rule that a
   check that runs out of time fails: here the timeout is shown to come from the
   path, not from the service. `peer-relay` shares it

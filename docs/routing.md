@@ -650,7 +650,7 @@ and the watcher logs the same line:
 ⚠ web.test is not served by traefik.http.routers.web.rule — Traefik rejects the rule: unknown matcher Foo
 ```
 
-Only the rule is checked, not the rest of the router: its service, entry points,
+Only the rule is checked, not the rest of the router: its service, entrypoints,
 priority and TLS settings.
 
 Host names compare in any case, with or without a trailing dot. Not read although

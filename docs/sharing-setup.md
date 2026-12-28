@@ -120,7 +120,8 @@ Once per machine, in this order:
    dig @<mesh-ip> -p 5354 proximo-doctor.studio-01.mesh.internal +short   # <mesh-ip>
    ```
 
-   This is the go-ahead for the next step. On macOS `peer-dns` can be skipped on the
+   This answer is the go-ahead for the next step, and so is a `peer-dns` that passes
+   in `proximo doctor`. On macOS `peer-dns` can be skipped on the
    sharing machine, which cannot reach its own mesh address, and then nothing else
    says that the service answers
    ([proximo does not answer on the mesh address](troubleshooting.md#proximo-does-not-answer-on-the-mesh-address)).

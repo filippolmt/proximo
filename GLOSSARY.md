@@ -133,6 +133,11 @@ _Avoid_: public name, external URL, share link
 Any host a route answers on that is a peer name, as opposed to its `.test` hosts.
 _Avoid_: remote host, mesh host
 
+**Peer entrypoint**:
+The Traefik entrypoint a colleague's request arrives on. It serves the routes that
+are shared, on their peer names, and nothing else.
+_Avoid_: mesh entrypoint
+
 **Publishing peer**:
 A machine that exposes routes for others to reach. Being one means its own names
 must resolve for everyone else.
