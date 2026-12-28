@@ -61,12 +61,22 @@ make doctor     # every check on this host, with a remedy per failure
 make errors     # Exchanges from inspected routes (ARGS="--host web.test")
 make down       # stop the stack
 make uninstall  # reverse host changes + tear down
-make e2e        # install + start the whoami demo + open https://whoami.test
+make e2e        # install + start the whoami demo + check https://whoami.test + open it
 make e2e-inspect    # prove Inspection end to end against the running stack
 make e2e-transcript # prove the Transcript end to end (real access log, real log stream)
 make e2e-incident   # prove Incidents end to end (real Docker event stream, routeless worker)
 make e2e-down   # stop demo + uninstall
 ```
+
+`make e2e` requests `https://whoami.test` with a plain `curl`, so the name goes
+through the host resolver and the certificate through the system trust store that
+`install` set up. It retries for up to 30 seconds and fails without a 200 over a
+valid certificate; failing to open a browser is ignored.
+
+The `e2e` job in `.github/workflows/ci.yml` runs `make e2e` on `ubuntu-latest`,
+on every PR that touches more than Markdown and `docs/`, and on `main` under the
+same filter. It is the only job that runs `proximo install`. When it fails, it
+prints `proximo doctor` and the logs of the stack's containers.
 
 ## Local source builds
 
