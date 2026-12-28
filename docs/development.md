@@ -135,10 +135,17 @@ the binary (`//go:embed`), then materialized to `~/.proximo/stack/` with the
 sentinels substituted. The image ref, the TLD and the CLI version are **not**
 sentinels: they go through the generated `.env` (`PROXIMO_IMAGE`, `PROXIMO_TLD`,
 `PROXIMO_VERSION`), which is what makes an `--image` override survive a
-boot-time container restart. Two consequences:
+boot-time container restart. The `.env` also holds `PROXIMO_TRAEFIK_CONFIG`, the
+digest of the materialized `traefik.yml`, which the `traefik` service carries as
+a label. Three consequences:
 
 - **Editing an asset has no effect until the binary is rebuilt AND the stack
   re-materialized** (re-`install`/`up`/`update`).
+- **A new file on disk does not reach a running container by itself.** Compose
+  recreates a service when its definition changes, not when a bind-mounted file
+  does. The digest label turns a changed `traefik.yml` into a changed definition,
+  even between two `dev` builds; an unchanged one recreates nothing. Another
+  bind-mounted file that its service reads only at startup would need its own.
 - Installed users only get an asset fix on the **next release** — the binary
   carries its own asset copy.
 

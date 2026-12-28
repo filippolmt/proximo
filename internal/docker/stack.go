@@ -6,6 +6,7 @@ package docker
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"embed"
 	"errors"
 	"fmt"
@@ -265,9 +266,14 @@ func writeEnv(stackDir, tld, image, subnet string) error {
 	// proximo.version label) so the running stack's version can be read back for
 	// skew detection; PROXIMO_IMAGE is the image every proximo service runs, and
 	// is stamped back as proximo.image so a stack can never run one thing and
-	// declare another.
-	content := fmt.Sprintf("PROXIMO_TLD=%s\n%s=%s\nPROXIMO_VERSION=%s\n%s=%s\n",
-		tld, imageEnvKey, image, version.Version, subnetEnvKey, subnet)
+	// declare another. PROXIMO_TRAEFIK_CONFIG recreates Traefik when its file
+	// changes under an unchanged version, as between two dev builds.
+	traefikConfig, err := os.ReadFile(filepath.Join(stackDir, "traefik", "traefik.yml"))
+	if err != nil {
+		return err
+	}
+	content := fmt.Sprintf("PROXIMO_TLD=%s\n%s=%s\nPROXIMO_VERSION=%s\n%s=%s\nPROXIMO_TRAEFIK_CONFIG=%x\n",
+		tld, imageEnvKey, image, version.Version, subnetEnvKey, subnet, sha256.Sum256(traefikConfig))
 	return os.WriteFile(filepath.Join(stackDir, ".env"), []byte(content), 0o644)
 }
 
