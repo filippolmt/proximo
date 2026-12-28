@@ -15,6 +15,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/filippolmt/proximo/internal/platform"
 	"github.com/filippolmt/proximo/internal/tls"
 	"golang.org/x/crypto/bcrypt"
 )
@@ -82,9 +83,9 @@ func openDynamicDir(path, caCertPath, caKeyPath string) *dynamicDir {
 		caCertPath: caCertPath, caKeyPath: caKeyPath,
 		authHashes: map[string]string{},
 	}
-	// Sweep temp files a prior crash mid-write may have stranded: atomicWrite
-	// removes its own temps, so only a hard kill leaves one behind — one sweep at
-	// startup is enough.
+	// Sweep temp files a prior crash mid-write may have stranded:
+	// platform.AtomicWrite removes its own temps, so only a hard kill leaves one
+	// behind — one sweep at startup is enough.
 	cleanStrayTemps(d.certs, d.path)
 	d.readCA()
 	return d
@@ -360,16 +361,16 @@ func (p certPair) sync(safe, what string, hosts []string, by signer) bool {
 // stale sweeps look for certificates: a key left alone by a kill would stay.
 func (p certPair) write(certPEM, keyPEM []byte) error {
 	oldCert, readErr := os.ReadFile(p.crt)
-	if err := atomicWrite(p.crt, certPEM, 0o644); err != nil {
+	if err := platform.AtomicWrite(p.crt, certPEM, 0o644); err != nil {
 		return err
 	}
-	err := atomicWrite(p.key, keyPEM, 0o600)
+	err := platform.AtomicWrite(p.key, keyPEM, 0o600)
 	if err == nil {
 		return nil
 	}
 	// Should this fail too, loads tells that the two no longer match.
 	if readErr == nil {
-		_ = atomicWrite(p.crt, oldCert, 0o644)
+		_ = platform.AtomicWrite(p.crt, oldCert, 0o644)
 	} else {
 		_ = os.Remove(p.crt)
 	}

@@ -5,6 +5,8 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+
+	"github.com/filippolmt/proximo/internal/platform"
 )
 
 // InventoryFile is the inventory's name inside config.InventoryDir.
@@ -104,5 +106,5 @@ func WriteInventory(dir string, inv Inventory) (changed bool, err error) {
 	if old, err := os.ReadFile(path); err == nil && bytes.Equal(old, data) {
 		return false, nil
 	}
-	return true, atomicWrite(path, data, 0o644)
+	return true, platform.AtomicWrite(path, data, 0o644)
 }

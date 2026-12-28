@@ -25,6 +25,7 @@ import (
 
 	"github.com/filippolmt/proximo/internal/config"
 	"github.com/filippolmt/proximo/internal/observability"
+	"github.com/filippolmt/proximo/internal/platform"
 	"github.com/filippolmt/proximo/internal/tls"
 	"github.com/filippolmt/proximo/internal/version"
 )
@@ -243,7 +244,7 @@ func copyCA(stackDir, certDir string) error {
 			return err
 		}
 		// Atomic: the watcher reads both again at every reconcile.
-		if err := atomicWrite(filepath.Join(dest, name), data, 0o600); err != nil {
+		if err := platform.AtomicWrite(filepath.Join(dest, name), data, 0o600); err != nil {
 			return err
 		}
 	}
