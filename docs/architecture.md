@@ -56,7 +56,7 @@ sequenceDiagram
     T-->>B: certificate signed by the local CA
     B->>T: request, Host: app.test
     alt route under Inspection
-        T->>I: request, with the container's address
+        T->>I: request, with the container's name and port
         I->>C: request, Host: app.test
         C-->>I: response
         I-->>T: response, agent added to HTML
@@ -116,8 +116,9 @@ default pool: `10.101.0.0/24` unless moved with
 [`proximo config subnet`](cli.md#proximo-config-subnet), passed to Compose as
 `PROXIMO_SUBNET` in the stack's `.env`. A converge that finds the network on
 another subnet takes the stack down and recreates it, and goes back to the old
-subnet if that fails, as when Docker refuses the new one
-([ADR 0009](adr/0009-the-stack-declares-its-own-address-space.md)).
+subnet if Docker refuses the new one
+([ADR 0009](adr/0009-the-stack-declares-its-own-address-space.md) says which other
+failures are rolled back).
 
 An opt-in **observability profile** (`up --observability`) adds two more services
 — Dozzle (logs) and a Beszel hub + agent (metrics) — routed through the same
@@ -210,7 +211,7 @@ flowchart TD
     tick["Watcher start, then every 30s"]
     incidents["Incident store"]
     plan["Route plan, from the running containers"]
-    nets["Traefik and the inspector join the networks they need, leave the others"]
+    nets["Networks of Traefik and the inspector"]
     traefik["Traefik"]
     event -->|"first"| incidents
     event -->|"then, unless exec_*"| plan
@@ -218,10 +219,10 @@ flowchart TD
     plan --> nets
     nets --> dynamic
     subgraph dynamic ["Dynamic directory"]
-        routers["Hash passwords, write router files, remove stale ones"]
-        certs["Issue certificates missing or not current"]
-        tls["Write the TLS config that lists them"]
-        stale["Remove stale certificates"]
+        routers["Router files"]
+        certs["Certificates"]
+        tls["TLS config"]
+        stale["Removal of stale certificates"]
         routers --> certs --> tls --> stale
     end
     dynamic -.->|"router files and TLS config, reloaded on change"| traefik
@@ -243,9 +244,10 @@ Each reconcile:
 4. **Attaches Traefik to backend networks** so it can reach the containers, and
    detaches it from networks no longer needed. The inspector gets the same, for
    the containers labelled `proximo.inspect` only.
-5. **Writes Traefik dynamic config** — one router + service file per route,
-   targeting `<container-name>:<port>` for each Replica, or the inspector
-   when the route is under Inspection. Stale files are removed.
+5. **Writes Traefik dynamic config** — one router + service file per
+   container, or per set of Replicas, targeting `<container-name>:<port>` for
+   each, or the inspector when under Inspection. `proximo.auth` passwords are
+   hashed first. Stale files are removed.
 6. **Issues the certificates**, then writes the TLS config that lists them, and
    last removes those of containers no longer routed.
 
@@ -256,16 +258,44 @@ default `bridge`, which has no such DNS: it is
 [reached by its address](routing.md#multiple-networks).
 
 The same event stream feeds one more thing. Every message is offered to the
-**Incident** store before the reconcile runs: it keeps a non-zero exit, an OOM
-kill, a restart, or a healthcheck that was passing and stopped, for any container
-proximo knows — routed, or carrying `proximo.transcript`. The store is here
-rather than in the inspector because the watcher is the only stack service
-holding both the Docker socket and the subscription, and the inspector
+**Incident** store before the reconcile runs, and it keeps the
+[four kinds of Incident](observability.md#incidents--what-the-runtime-declared)
+for any container proximo knows — routed, or carrying `proximo.transcript`. The
+store is here rather than in the inspector because the watcher is the only stack
+service holding both the Docker socket and the subscription, and the inspector
 deliberately has neither: it sits in the request path. It is memory only, capped
 per service and by age, and published on a loopback port for `proximo errors`.
-See [ADR 0007](adr/0007-proximo-remembers-what-the-runtime-declares.md), and
-[Transcripts](observability.md#transcripts--what-the-container-said) for how an
-Incident and an Exchange each fix the window of a Transcript, with a diagram.
+See [ADR 0007](adr/0007-proximo-remembers-what-the-runtime-declares.md).
+
+An Incident is one of the facts that fix the window of a
+[Transcript](observability.md#transcripts--what-the-container-said). With a
+request, the Exchange fixes it: the window is the time the request was live, and
+the Exchange holds the Access record, the Transcript and, on an inspected route,
+the Client reports. Without one, the Incident does, from the Service's previous
+Incident, if any, up to itself.
+
+```mermaid
+flowchart TD
+    subgraph request ["With a request"]
+        access["Access record"]
+        reports["Client reports, on an inspected route"]
+        exchange["Exchange"]
+        during["Window: while the request was live"]
+        quoted["Transcript"]
+        access -->|"part of"| exchange
+        reports -->|"part of"| exchange
+        exchange -->|"fixes"| during
+        during -->|"cuts the container's output into"| quoted
+        quoted -->|"part of"| exchange
+    end
+    subgraph norequest ["Without a request"]
+        incident["Incident"]
+        before["Window: up to this Incident, from the Service's previous one if any"]
+        alone["Transcript"]
+        incident -->|"fixes"| before
+        before -->|"cuts the container's output into"| alone
+    end
+```
 
 ### The dashboard self-route
 

@@ -129,30 +129,8 @@ request ever reaches, and `--since` fixes it when neither exists. Every route
 produces an Exchange: Traefik records an access log, so a route needs no label
 and no browser to be diagnosable. On an inspected route the Access record is the
 inspector's instead, because Traefik's names the inspector as the backend rather
-than the container behind it.
-
-```mermaid
-flowchart TD
-    subgraph request ["With a request"]
-        access["Access record"]
-        during["Window: while the request was live"]
-        quoted["Transcript"]
-        reports["Client reports, on an inspected route"]
-        exchange["Exchange"]
-        access -->|"fixes"| during
-        during -->|"cuts the container's output into"| quoted
-        access --> exchange
-        quoted --> exchange
-        reports --> exchange
-    end
-    subgraph norequest ["Without a request"]
-        incident["Incident"]
-        before["Window: up to this Incident, from the Service's previous one if any"]
-        alone["Transcript"]
-        incident -->|"fixes"| before
-        before -->|"cuts the container's output into"| alone
-    end
-```
+than the container behind it. The [architecture guide](architecture.md#the-watcher)
+draws how each one fixes a window.
 
 ```console
 $ curl -sS -o /dev/null https://web.test/checkout

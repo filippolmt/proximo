@@ -3,6 +3,7 @@ package docker
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"io/fs"
 	"os"
@@ -239,24 +240,20 @@ func TestTraefikListensOnTheLoopbackOnly(t *testing.T) {
 // on the loopback says nothing.
 func TestConvergeSaysWhenItLeavesTheWildcard(t *testing.T) {
 	for _, was := range []bool{true, false} {
-		t.Setenv("HOME", t.TempDir())
-		t.Setenv("XDG_CONFIG_HOME", t.TempDir())
-		r, w, err := os.Pipe()
-		if err != nil {
-			t.Fatal(err)
-		}
-		stderr := os.Stderr
-		os.Stderr = w
-		err = convergeWith(convergeDeps{&recordComposer{}, fakeStackReader{everywhere: was}, io.Discard}, "test", ConvergeOpts{Image: "ghcr.io/filippolmt/proximo:v0.1.0"})
-		os.Stderr = stderr
-		w.Close()
-		out, _ := io.ReadAll(r)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if got := strings.Contains(string(out), "now listening on 127.0.0.1 only"); got != was {
-			t.Errorf("stack on every interface = %v: notice printed = %v (%q)", was, got, out)
-		}
+		t.Run(fmt.Sprintf("on every interface %v", was), func(t *testing.T) {
+			t.Setenv("HOME", t.TempDir())
+			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+			r, w := pipeStderr(t)
+			err := convergeWith(convergeDeps{&recordComposer{}, fakeStackReader{everywhere: was}, io.Discard}, "test", ConvergeOpts{Image: "ghcr.io/filippolmt/proximo:v0.1.0"})
+			w.Close()
+			out, _ := io.ReadAll(r)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := strings.Contains(string(out), "now listening on 127.0.0.1 only"); got != was {
+				t.Errorf("notice printed = %v (%q)", got, out)
+			}
+		})
 	}
 }
 
