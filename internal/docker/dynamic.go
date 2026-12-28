@@ -377,15 +377,16 @@ func (p certPair) write(certPEM, keyPEM []byte) error {
 }
 
 // syncDefaultCert issues the nameless default certificate unless the one on disk
-// is current, and reports whether it is. Unlike a leaf, one that is not current
-// is never served: a pair from an earlier run may chain to a CA since replaced.
+// is current, and reports whether there is one to serve. Unlike a leaf, one that
+// could not be reissued is not served: it may chain to a CA since replaced. With
+// no CA to tell, the one on disk stays, so that no route's leaf takes its place.
 func (d *dynamicDir) syncDefaultCert() bool {
 	pair := d.defaultPair()
 	if pair.current(nil, d.ca) {
 		return true
 	}
 	if d.ca.cert == nil {
-		return false
+		return pair.loads()
 	}
 	certPEM, keyPEM, err := tls.IssueDefaultCert(d.ca.cert, d.ca.key)
 	if err == nil {
@@ -404,7 +405,7 @@ func (d *dynamicDir) syncDefaultCert() bool {
 // when there is none. The default store holds the nameless default certificate
 // rather than a route's leaf: a name this machine does not serve gets a certificate
 // that names nothing, rather than another route's names or Traefik's built-in
-// self-signed default. Only when it is missing does syncCerts pass a leaf as def.
+// self-signed default. Only when there is none to serve does syncCerts pass a leaf as def.
 // sniStrict is not used: it is global, and would turn local clients without SNI
 // into handshake failures.
 func (d *dynamicDir) writeTLSConfig(def certPair, leaves []certPair) error {
@@ -469,71 +470,5 @@ func removeStale(pairOf func(safe string) certPair, what string, active map[stri
 		_ = os.Remove(pair.key)
 		_ = os.Remove(pair.crt)
 		log.Printf("proximo watcher: removed %s for %s", what, safe)
-	}
-}
-
-// writeFileIfChanged writes data to path only when the current content differs.
-// The reconcile loop regenerates every dynamic-config file each pass (30s + on
-// Docker events); skipping no-op writes spares Traefik's file-provider watcher
-// spurious change events and config reloads. The write itself is atomic so the
-// file provider never reloads against a half-written router/TLS file.
-func writeFileIfChanged(path string, data []byte, perm os.FileMode) error {
-	if cur, err := os.ReadFile(path); err == nil && bytes.Equal(cur, data) {
-		return nil
-	}
-	return atomicWrite(path, data, perm)
-}
-
-// atomicWrite materializes data at path atomically: it writes a temp file in
-// path's own directory (so the rename stays on one filesystem), Syncs and Closes
-// it, Chmods to mode, then renames it over path. A concurrent reader (Traefik's
-// file provider) therefore only ever sees the old complete file or the new
-// complete file, never a torn write. The temp file is removed on any error,
-// leaving the original untouched. The "*.tmp-*" name matches cleanStrayTemps so a
-// temp stranded by a hard crash is swept on the next startup.
-func atomicWrite(path string, data []byte, mode os.FileMode) error {
-	f, err := os.CreateTemp(filepath.Dir(path), filepath.Base(path)+".tmp-*")
-	if err != nil {
-		return err
-	}
-	tmp := f.Name()
-	committed := false
-	defer func() {
-		if !committed {
-			_ = f.Close()
-			_ = os.Remove(tmp)
-		}
-	}()
-
-	if _, err := f.Write(data); err != nil {
-		return err
-	}
-	if err := f.Sync(); err != nil {
-		return err
-	}
-	if err := f.Close(); err != nil {
-		return err
-	}
-	// os.CreateTemp makes the file 0600; Chmod sets the exact requested mode
-	// (0644 cert / 0600 key) regardless of the process umask.
-	if err := os.Chmod(tmp, mode); err != nil {
-		return err
-	}
-	if err := os.Rename(tmp, path); err != nil {
-		return err
-	}
-	committed = true
-	return nil
-}
-
-// cleanStrayTemps removes leftover atomicWrite temp files. A crash mid-write can
-// strand a "*.tmp-*" file; Traefik ignores non-.crt/.yml files so a stray temp is
-// inert, but sweeping them keeps the dynamic dir tidy.
-func cleanStrayTemps(dirs ...string) {
-	for _, dir := range dirs {
-		matches, _ := filepath.Glob(filepath.Join(dir, "*.tmp-*"))
-		for _, p := range matches {
-			_ = os.Remove(p)
-		}
 	}
 }

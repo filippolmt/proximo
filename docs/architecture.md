@@ -169,7 +169,7 @@ file, and Traefik loads it.
 A leaf is listed in the TLS config only when its certificate and key are both on
 disk and match. When one cannot be issued or written, the previous pair stays in
 service, or, with none, the route is served with the default certificate. If that
-one is missing too, the first local leaf that loads, another route's, takes its place.
+one cannot be issued either, the first local leaf that loads, another route's, takes its place.
 The other routes are unaffected, and the next reconcile tries again. If the TLS
 config itself cannot be written, no certificate is removed until it can.
 
@@ -346,7 +346,8 @@ With `proximo.redirect` it gets the same redirect on `web`.
   that never leaves the machine.
 - **Peer leaves** are signed locally with the intermediate, exactly as the local
   CA signs `.test` leaves: one per shared container, its peer names as exact
-  SANs, 397 days, reissued when its peer names change and removed when the
+  SANs, 397 days, reissued under the [same rule](#the-watcher), a new intermediate
+  included, and removed when the
   container stops being shared. The certificate file presents the intermediate
   after the leaf, since a colleague's machine holds only the root. Traefik reads
   them through the same file provider. SNI selects between a route's two leaves.
