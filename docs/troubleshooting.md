@@ -196,9 +196,10 @@ while Traefik's file provider reloaded mid-write, briefly reading an empty file.
 Certificate materialization is now atomic (write-temp-then-rename), so the proxy
 only ever sees a complete file and this error no longer appears on reissue.
 
-If you still see it, the cert is genuinely malformed — a corrupted CA or a
-hand-edited file under `certs/`. Re-run `proximo install` to regenerate the CA,
-then restart the stack.
+A certificate that does not load, such as a hand-edited file under `certs/`, is
+reissued at the next reconcile, within 30 seconds, and until then is left out of
+Traefik's config. If the error persists, the watcher cannot replace the file: its
+[log](#where-to-read-watcher-warnings) says why.
 
 ## macOS Gatekeeper blocks the binary
 

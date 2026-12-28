@@ -157,6 +157,12 @@ longer served, in the order that never points Traefik at a certificate already
 removed. A file whose content did not change is not written, so Traefik does not
 reload for nothing.
 
+A leaf is listed in the TLS config only when its certificate and key are both on
+disk and match. When one cannot be issued or written, the previous pair stays in
+service, or, with none, the route is served with the default certificate. The
+other routes are unaffected, and the next reconcile tries again. If the TLS
+config itself cannot be written, no certificate is removed until it can.
+
 Each reconcile:
 
 1. **Finds Traefik** (the container labeled `proximo.role=traefik`).

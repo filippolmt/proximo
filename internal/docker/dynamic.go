@@ -3,11 +3,13 @@ package docker
 import (
 	"bytes"
 	"crypto/ecdsa"
+	cryptotls "crypto/tls"
 	"crypto/x509"
 	"fmt"
 	"log"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -203,21 +205,35 @@ func (d *dynamicDir) syncCerts(routed []routedContainer, peer *peerMaterial) {
 		return
 	}
 
-	hasDefault := d.syncDefaultCert()
+	var def certPair
+	if d.syncDefaultCert() {
+		def = d.defaultPair()
+	}
 
 	active := map[string]bool{}
 	peerActive := map[string]bool{}
-	var entries []routedContainer
+	var leaves []certPair
+	routed = slices.Clone(routed) // the plan keeps its order
+	sort.Slice(routed, func(i, j int) bool { return routed[i].safe < routed[j].safe })
 	for _, rc := range routed {
 		if len(rc.hosts) == 0 {
 			continue
 		}
 		active[rc.safe] = true
-		entries = append(entries, rc)
-		if d.syncPeerLeaf(rc, peer) {
-			peerActive[rc.safe] = true
+		if pair := d.leafPair(rc.safe); d.syncLeaf(rc, pair) {
+			leaves = append(leaves, pair)
+			if def == (certPair{}) {
+				log.Printf("proximo watcher: no default certificate; the default store falls back to %s's", rc.safe)
+				def = pair
+			}
 		}
-		d.syncLeaf(rc)
+		if len(rc.peer) == 0 || peer == nil {
+			continue
+		}
+		peerActive[rc.safe] = true
+		if pair := d.peerPair(rc.safe); d.syncPeerLeaf(rc, pair, peer) {
+			leaves = append(leaves, pair)
+		}
 	}
 
 	// Order matters: regenerate the TLS config (dropping references to departed
@@ -226,70 +242,104 @@ func (d *dynamicDir) syncCerts(routed []routedContainer, peer *peerMaterial) {
 	// Traefik's file provider reloads against a missing cert and logs
 	// "failed to find any PEM data". Writing the config first makes the
 	// intermediate state "cert present but no longer referenced" — harmless.
-	d.writeTLSConfig(entries, peerActive, hasDefault)
+	// A config that could not be replaced still references them, so they stay.
+	if err := d.writeTLSConfig(def, leaves); err != nil {
+		log.Printf("proximo watcher: write tls config: %v", err)
+		return
+	}
 	d.removeStaleCerts(active)
 	d.removeStalePeerLeaves(peerActive)
 }
 
+// certPair is a certificate file and its key's.
+type certPair struct{ crt, key string }
+
+func (d *dynamicDir) leafPair(safe string) certPair {
+	return certPair{filepath.Join(d.certs, safe+".crt"), filepath.Join(d.certs, safe+".key")}
+}
+
+func (d *dynamicDir) defaultPair() certPair {
+	return certPair{filepath.Join(d.certs, defaultCertFile), filepath.Join(d.certs, defaultKeyFile)}
+}
+
+func (d *dynamicDir) peerPair(safe string) certPair {
+	return certPair{filepath.Join(d.certs, safe+peerCertSuffix), filepath.Join(d.certs, safe+peerKeySuffix)}
+}
+
+// usable reports whether Traefik can load the pair: both files are there, and
+// the key is the certificate's.
+func (p certPair) usable() bool {
+	_, err := cryptotls.LoadX509KeyPair(p.crt, p.key)
+	return err == nil
+}
+
+// write replaces both files or neither: when the certificate cannot be written,
+// the key goes back to what it was.
+func (p certPair) write(certPEM, keyPEM []byte) error {
+	oldKey, readErr := os.ReadFile(p.key)
+	if err := atomicWrite(p.key, keyPEM, 0o600); err != nil {
+		return err
+	}
+	err := atomicWrite(p.crt, certPEM, 0o644)
+	if err == nil {
+		return nil
+	}
+	// Should this fail too, usable tells that the two no longer match.
+	if readErr == nil {
+		_ = atomicWrite(p.key, oldKey, 0o600)
+	} else {
+		_ = os.Remove(p.key)
+	}
+	return err
+}
+
 // syncLeaf issues a route's own leaf, signed by the local CA with its hosts as
-// SANs, when none is in place for that host set.
-func (d *dynamicDir) syncLeaf(rc routedContainer) {
+// SANs, when none is in place for that host set. It reports whether a usable
+// pair is on disk: a failed issue leaves the previous one, if any, in service
+// and is tried again at the next publish.
+func (d *dynamicDir) syncLeaf(rc routedContainer, pair certPair) bool {
 	hosts := append([]string(nil), rc.hosts...)
 	sort.Strings(hosts)
 	key := strings.Join(hosts, ",")
-	crt := filepath.Join(d.certs, rc.safe+".crt")
-	pkey := filepath.Join(d.certs, rc.safe+".key")
-	if d.lastHosts[rc.safe] == key && fileExists(crt) && fileExists(pkey) {
-		return
+	if d.lastHosts[rc.safe] == key && pair.usable() {
+		return true
 	}
 
 	certPEM, keyPEM, err := tls.IssueHostCert(d.caCert, d.caKey, hosts)
 	if err != nil {
 		log.Printf("proximo watcher: issue cert for %s: %v", rc.safe, err)
-		return
+		return pair.usable()
 	}
-	if err := atomicWrite(crt, certPEM, 0o644); err != nil {
+	if err := pair.write(certPEM, keyPEM); err != nil {
 		log.Printf("proximo watcher: write cert %s: %v", rc.safe, err)
-		return
-	}
-	if err := atomicWrite(pkey, keyPEM, 0o600); err != nil {
-		log.Printf("proximo watcher: write key %s: %v", rc.safe, err)
-		return
+		return pair.usable()
 	}
 	d.lastHosts[rc.safe] = key
 	log.Printf("proximo watcher: issued certificate for %s: %s", rc.safe, key)
+	return true
 }
 
 // syncPeerLeaf issues a shared route's peer leaf: signed by this machine's
 // intermediate, its peer names as exact SANs, the intermediate presented after
 // it, since a colleague's machine holds only the team root. It is reissued
-// when the peer names or the intermediate change, and reports whether a leaf
-// is in place.
-func (d *dynamicDir) syncPeerLeaf(rc routedContainer, peer *peerMaterial) bool {
-	if len(rc.peer) == 0 || peer == nil {
-		return false
-	}
+// when the peer names or the intermediate change, and reports the same as
+// syncLeaf.
+func (d *dynamicDir) syncPeerLeaf(rc routedContainer, pair certPair, peer *peerMaterial) bool {
 	hosts := append([]string(nil), rc.peer...)
 	sort.Strings(hosts)
 	key := peer.fingerprint + ":" + strings.Join(hosts, ",")
 	cacheKey := "peer:" + rc.safe
-	crt := filepath.Join(d.certs, rc.safe+peerCertSuffix)
-	pkey := filepath.Join(d.certs, rc.safe+peerKeySuffix)
-	if d.lastHosts[cacheKey] == key && fileExists(crt) && fileExists(pkey) {
+	if d.lastHosts[cacheKey] == key && pair.usable() {
 		return true
 	}
 	certPEM, keyPEM, err := tls.IssueHostCert(peer.intermediate, peer.key, rc.peer)
 	if err != nil {
 		log.Printf("proximo watcher: issue peer certificate for %s: %v", rc.safe, err)
-		return false
+		return pair.usable()
 	}
-	if err := atomicWrite(crt, append(certPEM, peer.intPEM...), 0o644); err != nil {
+	if err := pair.write(append(certPEM, peer.intPEM...), keyPEM); err != nil {
 		log.Printf("proximo watcher: write peer cert %s: %v", rc.safe, err)
-		return false
-	}
-	if err := atomicWrite(pkey, keyPEM, 0o600); err != nil {
-		log.Printf("proximo watcher: write peer key %s: %v", rc.safe, err)
-		return false
+		return pair.usable()
 	}
 	d.lastHosts[cacheKey] = key
 	log.Printf("proximo watcher: issued peer certificate for %s: %s", rc.safe, strings.Join(hosts, ","))
@@ -301,9 +351,8 @@ func (d *dynamicDir) syncPeerLeaf(rc routedContainer, peer *peerMaterial) bool {
 // wrote them: a leftover pair from an earlier run may chain to a CA since
 // replaced, so a failed issuance never falls back to it.
 func (d *dynamicDir) syncDefaultCert() bool {
-	crt := filepath.Join(d.certs, defaultCertFile)
-	pkey := filepath.Join(d.certs, defaultKeyFile)
-	if d.defaultIssued && fileExists(crt) && fileExists(pkey) {
+	pair := d.defaultPair()
+	if d.defaultIssued && pair.usable() {
 		return true
 	}
 	d.defaultIssued = false
@@ -312,12 +361,8 @@ func (d *dynamicDir) syncDefaultCert() bool {
 		log.Printf("proximo watcher: issue default certificate: %v", err)
 		return false
 	}
-	if err := atomicWrite(crt, certPEM, 0o644); err != nil {
+	if err := pair.write(certPEM, keyPEM); err != nil {
 		log.Printf("proximo watcher: write default certificate: %v", err)
-		return false
-	}
-	if err := atomicWrite(pkey, keyPEM, 0o600); err != nil {
-		log.Printf("proximo watcher: write default key: %v", err)
 		return false
 	}
 	d.defaultIssued = true
@@ -325,47 +370,40 @@ func (d *dynamicDir) syncDefaultCert() bool {
 	return true
 }
 
-// writeTLSConfig regenerates proximo-tls.yml listing every per-container
-// certificate. The default store holds the nameless default certificate, never
-// a route's leaf: a name this machine does not serve gets a certificate that
-// names nothing, rather than another route's names or Traefik's built-in
-// self-signed default. Should the default be missing, the first (sorted) leaf
-// backs the store instead, keeping a trusted issuer. sniStrict is not used: it
-// is global, and would turn local clients without SNI into handshake failures.
-func (d *dynamicDir) writeTLSConfig(entries []routedContainer, peerActive map[string]bool, hasDefault bool) {
+// writeTLSConfig regenerates proximo-tls.yml from pairs that are usable: every
+// route's leaves, local and peer, and def for the default store, the zero value
+// when there is none. The default store holds the nameless default certificate,
+// never a route's leaf: a name this machine does not serve gets a certificate
+// that names nothing, rather than another route's names or Traefik's built-in
+// self-signed default. Should the default be missing, the first (sorted) local
+// leaf backs the store instead, keeping a trusted issuer. sniStrict is not used:
+// it is global, and would turn local clients without SNI into handshake failures.
+func (d *dynamicDir) writeTLSConfig(def certPair, leaves []certPair) error {
 	tlsPath := filepath.Join(d.path, "proximo-tls.yml")
-	if len(entries) == 0 && !hasDefault {
-		_ = os.Remove(tlsPath)
-		return
+	if len(leaves) == 0 && def == (certPair{}) {
+		if err := os.Remove(tlsPath); err != nil && !os.IsNotExist(err) {
+			return err
+		}
+		return nil
 	}
-	sort.Slice(entries, func(i, j int) bool { return entries[i].safe < entries[j].safe })
 
-	defCrt, defKey := defaultCertFile, defaultKeyFile
-	if !hasDefault {
-		log.Printf("proximo watcher: no default certificate; the default store falls back to %s's", entries[0].safe)
-		defCrt, defKey = entries[0].safe+".crt", entries[0].safe+".key"
-	}
 	var b strings.Builder
 	b.WriteString("tls:\n")
-	b.WriteString("  stores:\n    default:\n      defaultCertificate:\n")
-	fmt.Fprintf(&b, "        certFile: %s\n", filepath.Join(d.certs, defCrt))
-	fmt.Fprintf(&b, "        keyFile: %s\n", filepath.Join(d.certs, defKey))
-	if len(entries) > 0 {
+	if def != (certPair{}) {
+		b.WriteString("  stores:\n    default:\n      defaultCertificate:\n")
+		fmt.Fprintf(&b, "        certFile: %s\n", def.crt)
+		fmt.Fprintf(&b, "        keyFile: %s\n", def.key)
+	}
+	if len(leaves) > 0 {
 		b.WriteString("  certificates:\n")
 	}
-	for _, rc := range entries {
-		fmt.Fprintf(&b, "    - certFile: %s\n", filepath.Join(d.certs, rc.safe+".crt"))
-		fmt.Fprintf(&b, "      keyFile: %s\n", filepath.Join(d.certs, rc.safe+".key"))
-		// SNI selects between a route's two leaves: the peer names are on this
-		// one only, never on the local CA's.
-		if peerActive[rc.safe] {
-			fmt.Fprintf(&b, "    - certFile: %s\n", filepath.Join(d.certs, rc.safe+peerCertSuffix))
-			fmt.Fprintf(&b, "      keyFile: %s\n", filepath.Join(d.certs, rc.safe+peerKeySuffix))
-		}
+	// SNI selects between a route's two leaves: the peer names are on the peer
+	// one only, never on the local CA's.
+	for _, pair := range leaves {
+		fmt.Fprintf(&b, "    - certFile: %s\n", pair.crt)
+		fmt.Fprintf(&b, "      keyFile: %s\n", pair.key)
 	}
-	if err := writeFileIfChanged(tlsPath, []byte(b.String()), 0o644); err != nil {
-		log.Printf("proximo watcher: write tls config: %v", err)
-	}
+	return writeFileIfChanged(tlsPath, []byte(b.String()), 0o644)
 }
 
 // removeStaleCerts deletes cert/key files (and forgets cached host sets) only

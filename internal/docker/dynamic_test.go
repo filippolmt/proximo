@@ -2,8 +2,10 @@ package docker
 
 import (
 	"bytes"
+	cryptotls "crypto/tls"
 	"crypto/x509"
 	"encoding/pem"
+	"fmt"
 	"io/fs"
 	"log"
 	"maps"
@@ -43,6 +45,11 @@ func testDir(t *testing.T) *dynamicDir {
 func bareDir(t *testing.T) *dynamicDir {
 	t.Helper()
 	return openDynamicDir(t.TempDir(), "", "")
+}
+
+func fileExists(path string) bool {
+	_, err := os.Stat(path)
+	return err == nil
 }
 
 // planFor is a plan serving exactly routes.
@@ -191,6 +198,234 @@ func TestPublishDefaultFallsBackToALeaf(t *testing.T) {
 	want := "defaultCertificate:\n        certFile: " + filepath.Join(certsDir, "app.crt") + "\n"
 	if !strings.Contains(string(tlsYAML), want) || strings.Contains(string(tlsYAML), defaultKeyFile) {
 		t.Errorf("default store should fall back to the app leaf:\n%s", tlsYAML)
+	}
+}
+
+// tlsConfig is the published TLS config, "" when there is none. It fails the
+// test when a file the config references is not half of a pair that loads.
+func tlsConfig(t *testing.T, d *dynamicDir) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(d.path, "proximo-tls.yml"))
+	if err != nil {
+		return ""
+	}
+	for _, m := range regexp.MustCompile(`certFile: (.*)\n\s*keyFile: (.*)`).FindAllStringSubmatch(string(data), -1) {
+		if _, err := cryptotls.LoadX509KeyPair(m[1], m[2]); err != nil {
+			t.Errorf("the TLS config references an unusable pair: %v", err)
+		}
+	}
+	return string(data)
+}
+
+// block makes every write to path fail, by a directory in its place: the tests
+// run as root, which permission bits do not stop.
+func block(t *testing.T, path string) {
+	t.Helper()
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(path, "x"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func unblock(t *testing.T, path string) {
+	t.Helper()
+	if err := os.RemoveAll(path); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// badHost cannot be put in a certificate: a SAN is an IA5String.
+const badHost = "caffè.test"
+
+// TestPublishReferencesOnlyIssuedLeaves: a leaf that could not be issued, or of
+// which only half could be written, is not referenced; the other routes are, and
+// the next publish tries again.
+func TestPublishReferencesOnlyIssuedLeaves(t *testing.T) {
+	for _, half := range []string{"app.crt", "app.key"} {
+		t.Run(half, func(t *testing.T) {
+			d := testDir(t)
+			app := routedContainer{name: "app", safe: "app", hosts: []string{"app.test"}, proximo: true}
+			db := routedContainer{name: "db", safe: "db", hosts: []string{"db.test"}, proximo: true}
+			block(t, filepath.Join(d.certs, half))
+			d.publish(planFor(app, db), nil)
+			if got := tlsConfig(t, d); strings.Contains(got, filepath.Join(d.certs, "app.crt")) || !strings.Contains(got, filepath.Join(d.certs, "db.crt")) {
+				t.Errorf("want db's leaf and not app's:\n%s", got)
+			}
+			if !fileExists(filepath.Join(d.path, routerFilePrefix+"app.yml")) {
+				t.Error("the route went with its certificate")
+			}
+
+			unblock(t, filepath.Join(d.certs, half))
+			d.publish(planFor(app, db), nil)
+			if got := tlsConfig(t, d); !strings.Contains(got, filepath.Join(d.certs, "app.crt")) {
+				t.Errorf("app's leaf was not issued at the next publish:\n%s", got)
+			}
+		})
+	}
+}
+
+// TestPublishWithNoUsableCertificate: with no default certificate and no leaf
+// there is nothing to reference.
+func TestPublishWithNoUsableCertificate(t *testing.T) {
+	d := testDir(t)
+	block(t, filepath.Join(d.certs, defaultCertFile))
+	bad := routedContainer{name: "bad", safe: "bad", hosts: []string{badHost}, proximo: true}
+	d.publish(planFor(bad), nil)
+	if got := tlsConfig(t, d); got != "" {
+		t.Errorf("want no TLS config, got:\n%s", got)
+	}
+
+	// A peer leaf is listed, but does not back the default store.
+	caDir, _ := peerCA(t)
+	shared := bad
+	shared.peer = []string{"bad.shop.studio-01.mesh.internal"}
+	d.publish(planFor(shared), loadPeerMaterial(caDir))
+	if got := tlsConfig(t, d); !strings.Contains(got, "- certFile: "+filepath.Join(d.certs, "bad"+peerCertSuffix)) || strings.Contains(got, "defaultCertificate") {
+		t.Errorf("want the peer leaf alone:\n%s", got)
+	}
+
+	// The default store falls back to a leaf that is usable, not to the first.
+	zed := routedContainer{name: "zed", safe: "zed", hosts: []string{"zed.test"}, proximo: true}
+	d.publish(planFor(bad, zed), nil)
+	if got := tlsConfig(t, d); !strings.Contains(got, "defaultCertificate:\n        certFile: "+filepath.Join(d.certs, "zed.crt")) {
+		t.Errorf("the default store should fall back to zed's leaf:\n%s", got)
+	}
+}
+
+// TestPublishKeepsThePreviousPair: when a leaf cannot be reissued, the pair
+// already on disk stays in place and referenced, the peer leaf as the local one,
+// also when it was issued before a restart.
+func TestPublishKeepsThePreviousPair(t *testing.T) {
+	for _, restarted := range []bool{false, true} {
+		t.Run(fmt.Sprintf("restarted=%t", restarted), func(t *testing.T) {
+			d := testDir(t)
+			caDir, _ := peerCA(t)
+			peer := loadPeerMaterial(caDir)
+			rc := routedContainer{name: "app", safe: "app", hosts: []string{"app.test"}, peer: []string{"app.shop.studio-01.mesh.internal"}, proximo: true}
+			d.publish(planFor(rc), peer)
+			files := []string{"app.crt", "app.key", "app" + peerCertSuffix, "app" + peerKeySuffix}
+			before := map[string]string{}
+			for _, f := range files {
+				before[f] = string(mustRead(t, filepath.Join(d.certs, f)))
+			}
+			if restarted {
+				caCert, caKey, err := tls.EnsureCA() // the one testDir generated
+				if err != nil {
+					t.Fatal(err)
+				}
+				d = openDynamicDir(d.path, caCert, caKey)
+			}
+
+			bad := rc
+			bad.hosts, bad.peer = []string{badHost}, []string{"caffè.mesh.internal"}
+			for range 2 {
+				d.publish(planFor(bad), peer)
+				got := tlsConfig(t, d)
+				for _, f := range files {
+					if !strings.Contains(got, filepath.Join(d.certs, f)+"\n") {
+						t.Errorf("%s is no longer referenced:\n%s", f, got)
+					}
+					if data, _ := os.ReadFile(filepath.Join(d.certs, f)); string(data) != before[f] {
+						t.Errorf("%s changed", f)
+					}
+				}
+			}
+
+			good := rc
+			good.hosts = []string{"app.test", "new.test"}
+			good.peer = nil
+			d.publish(planFor(good), peer)
+			if got := tlsConfig(t, d); string(mustRead(t, filepath.Join(d.certs, "app.crt"))) == before["app.crt"] || strings.Contains(got, peerCertSuffix) {
+				t.Errorf("want a new local leaf and no peer leaf:\n%s", got)
+			}
+			if fileExists(filepath.Join(d.certs, "app"+peerCertSuffix)) {
+				t.Error("the peer leaf of a route no longer shared is still there")
+			}
+		})
+	}
+}
+
+// TestPublishReplacesBothHalvesOrNeither: when one file of a pair cannot be
+// written, the other keeps what it had, so no certificate is left with another's
+// key.
+func TestPublishReplacesBothHalvesOrNeither(t *testing.T) {
+	rc := routedContainer{name: "app", safe: "app", hosts: []string{"app.test"}, peer: []string{"app.shop.studio-01.mesh.internal"}, proximo: true}
+	for blocked, other := range map[string]string{
+		"app.crt": "app.key", "app.key": "app.crt",
+		"app" + peerCertSuffix: "app" + peerKeySuffix, "app" + peerKeySuffix: "app" + peerCertSuffix,
+	} {
+		t.Run(blocked, func(t *testing.T) {
+			d := testDir(t)
+			caDir, _ := peerCA(t)
+			peer := loadPeerMaterial(caDir)
+			block(t, filepath.Join(d.certs, blocked))
+			d.publish(planFor(rc), peer)
+			if fileExists(filepath.Join(d.certs, other)) {
+				t.Errorf("%s was written alone", other)
+			}
+
+			old := []byte("previous")
+			if err := os.WriteFile(filepath.Join(d.certs, other), old, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			d.publish(planFor(rc), peer)
+			if got := mustRead(t, filepath.Join(d.certs, other)); !bytes.Equal(got, old) {
+				t.Errorf("%s was replaced alone", other)
+			}
+			if leftovers, _ := filepath.Glob(filepath.Join(d.certs, "*.tmp-*")); len(leftovers) != 0 {
+				t.Errorf("temp files left: %v", leftovers)
+			}
+		})
+	}
+}
+
+// TestPublishReissuesAMismatchedPair: two files that are not a pair do not pass
+// for an issued leaf, though the hosts did not change.
+func TestPublishReissuesAMismatchedPair(t *testing.T) {
+	d := testDir(t)
+	app := routedContainer{name: "app", safe: "app", hosts: []string{"app.test"}, proximo: true}
+	d.publish(planFor(app), nil)
+	if err := os.WriteFile(filepath.Join(d.certs, "app.key"), mustRead(t, filepath.Join(d.certs, defaultKeyFile)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	d.publish(planFor(app), nil)
+	if got := tlsConfig(t, d); !strings.Contains(got, filepath.Join(d.certs, "app.crt")) {
+		t.Errorf("app's leaf is not referenced:\n%s", got)
+	}
+}
+
+// TestPublishKeepsReferencedPairsWhenTheTLSConfigFails: the config left in place
+// still lists a departed route's leaves, so they stay until it is replaced.
+func TestPublishKeepsReferencedPairsWhenTheTLSConfigFails(t *testing.T) {
+	d := testDir(t)
+	caDir, _ := peerCA(t)
+	peer := loadPeerMaterial(caDir)
+	rc := routedContainer{name: "app", safe: "app", hosts: []string{"app.test"}, peer: []string{"app.shop.studio-01.mesh.internal"}, proximo: true}
+	files := []string{"app.crt", "app.key", "app" + peerCertSuffix, "app" + peerKeySuffix}
+	d.publish(planFor(rc), peer)
+
+	block(t, filepath.Join(d.path, "proximo-tls.yml"))
+	d.publish(planFor(), peer)
+	for _, f := range files {
+		if !fileExists(filepath.Join(d.certs, f)) {
+			t.Errorf("%s was removed while the TLS config could not be replaced", f)
+		}
+	}
+	// The same when the config is to be removed, with nothing left to list.
+	block(t, filepath.Join(d.certs, defaultCertFile))
+	d.publish(planFor(), peer)
+	if !fileExists(filepath.Join(d.certs, "app.crt")) {
+		t.Error("app.crt was removed while the TLS config could not be")
+	}
+
+	unblock(t, filepath.Join(d.path, "proximo-tls.yml"))
+	d.publish(planFor(), peer)
+	for _, f := range files {
+		if fileExists(filepath.Join(d.certs, f)) {
+			t.Errorf("%s outlived its route", f)
+		}
 	}
 }
 

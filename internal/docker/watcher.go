@@ -1460,11 +1460,6 @@ func short(id string) string {
 	return id
 }
 
-func fileExists(path string) bool {
-	_, err := os.Stat(path)
-	return err == nil
-}
-
 func getenv(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
