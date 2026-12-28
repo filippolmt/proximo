@@ -447,9 +447,18 @@ func convergeCore(d convergeDeps, tld string, opts ConvergeOpts) (string, error)
 	peerServices := ReadSharing(cfg).HasPeerServices()
 	// A value unset since the last converge leaves peer services that only the
 	// previous Compose file still describes: remove them before that file is
-	// rewritten. A machine that never configured them runs nothing here.
-	if stack, err := StackDir(); err == nil && !peerServices {
-		if roles := composePeerRoles(stack); len(roles) > 0 {
+	// rewritten. A machine that never configured them runs nothing here. A relay
+	// that reaches every route goes first too: whatever fails after this, it is
+	// no longer up.
+	if stack, err := StackDir(); err == nil {
+		var roles []string
+		switch {
+		case !peerServices:
+			roles = composePeerRoles(stack)
+		case relayReachesEveryRoute(stack):
+			roles = []string{PeerRelay.Role}
+		}
+		if len(roles) > 0 {
 			if err := d.compose.Compose(stack, peerRemoveCmd(roles)...); err != nil {
 				fmt.Fprintf(os.Stderr, "⚠ %s: could not remove the peer services: %v\n", strings.Join(roles, ", "), err)
 			}

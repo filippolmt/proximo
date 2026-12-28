@@ -296,6 +296,48 @@ func TestConvergeRemovesOnlyThePeerServicesTheFileDefines(t *testing.T) {
 	}
 }
 
+// A relay from before the peer entrypoint reaches every route: it is removed
+// before the core converge, so a converge that then fails leaves it down (#246).
+func TestConvergeRemovesARelayThatReachesEveryRouteFirst(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	savePeerDNSConfig(t)
+	img := "ghcr.io/filippolmt/proximo:v0.1.0"
+	converge := func() [][]string {
+		t.Helper()
+		c := &recordComposer{}
+		if err := convergeWith(convergeDeps{c, fakeStackReader{}, io.Discard}, "test", ConvergeOpts{Image: img}); err != nil {
+			t.Fatal(err)
+		}
+		return c.cmds
+	}
+	converge()
+	usual := append(composeConvergeCmds(img, false), peerUpCmd)
+	if got := converge(); !slices.EqualFunc(got, usual, slices.Equal[[]string]) {
+		t.Errorf("a current relay: ran %v, want %v", got, usual)
+	}
+	stack, err := StackDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	file := filepath.Join(stack, "docker-compose.yml")
+	data, err := os.ReadFile(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	line := "      PROXIMO_RELAY_TARGET: \"traefik:8443\"\n"
+	if !strings.Contains(string(data), line) {
+		t.Fatalf("Compose file lacks %q", line)
+	}
+	if err := os.WriteFile(file, []byte(strings.Replace(string(data), line, "", 1)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	want := append([][]string{peerRemoveCmd([]string{PeerRelay.Role})}, usual...)
+	if got := converge(); !slices.EqualFunc(got, want, slices.Equal[[]string]) {
+		t.Errorf("an old relay: ran %v, want %v", got, want)
+	}
+}
+
 // A peer service is up for a colleague when its container runs and Docker
 // publishes its port on the mesh address, nothing less.
 func TestPeerPublished(t *testing.T) {
