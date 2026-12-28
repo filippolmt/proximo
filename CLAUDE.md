@@ -30,6 +30,7 @@ are the questions a heading does not answer:
 | Why a design is the way it is, and what was rejected | [docs/adr/](docs/adr/) |
 | Routing label contract & port resolution; which hosts are reserved for the stack | [docs/routing.md — The proximo labels](docs/routing.md#the-proximo-labels), [proximo.hosts](docs/routing.md#proximohosts--opt-in-and-pick-the-hosts) |
 | Sharing a route with colleagues, and the team setup steps in order | [docs/sharing.md](docs/sharing.md), [docs/sharing-setup.md](docs/sharing-setup.md) |
+| Checking peer sharing on a real mesh, by hand | [hack/netbird-lab/README.md](hack/netbird-lab/README.md) |
 | How peer routes, peer leaves and the peer DNS service are built, and why they are inert unconfigured | [docs/architecture.md — Peer sharing](docs/architecture.md#peer-sharing), [docs/adr/0010–0013](docs/adr/) |
 | What a Check reports, and why `status` never prints a Remedy | [docs/cli.md — proximo doctor](docs/cli.md#proximo-doctor) |
 | The Skill proximo ships to agents, and what makes a copy Managed | [docs/skill.md](docs/skill.md) |
