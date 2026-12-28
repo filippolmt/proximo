@@ -61,8 +61,9 @@ func TestPeerHosts(t *testing.T) {
 	}
 }
 
-// The peer router is the local one through other names: same service, same
-// middleware chain, same redirect — and Host is never rewritten.
+// The peer router is the local websecure one through other names: same service,
+// same middleware chain, Host never rewritten. The redirect stays local: no peer
+// reaches the web entrypoint.
 func TestRenderRouterPeer(t *testing.T) {
 	rc := sharedRoute([]string{"api.test"}, "shop")
 	rc.redirect = true
@@ -75,13 +76,12 @@ func TestRenderRouterPeer(t *testing.T) {
 		t.Errorf("the local routers changed:\n%s", out)
 	}
 	peerRule := "\"Host(`api.studio-01.mesh.internal`) || Host(`api.shop.studio-01.mesh.internal`)\""
-	for _, want := range []string{
-		"    proximo-api-peer:\n      entryPoints:\n        - websecure\n      rule: " + peerRule + "\n      service: proximo-api\n      middlewares:\n        - proximo-api-cors\n      tls: {}\n",
-		"    proximo-api-peer-redirect:\n      entryPoints:\n        - web\n      rule: " + peerRule + "\n      service: proximo-api\n      middlewares:\n        - proximo-api-redirect\n",
-	} {
-		if !strings.Contains(out, want) {
-			t.Errorf("missing\n%s\nin\n%s", want, out)
-		}
+	want := "    proximo-api-peer:\n      entryPoints:\n        - websecure\n      rule: " + peerRule + "\n      service: proximo-api\n      middlewares:\n        - proximo-api-cors\n      tls: {}\n"
+	if !strings.Contains(out, want) {
+		t.Errorf("missing\n%s\nin\n%s", want, out)
+	}
+	if strings.Contains(out, "-peer-redirect") || strings.Count(out, "        - web\n") != 1 {
+		t.Errorf("want the local router alone on web:\n%s", out)
 	}
 	if strings.Contains(out, "Host:") || strings.Contains(out, "customRequestHeaders") {
 		t.Errorf("the peer router rewrites a header:\n%s", out)

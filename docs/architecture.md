@@ -326,7 +326,7 @@ For a shared HTTP route the watcher writes a **second router** on the
 (with the route's path prefix, when it has one); it points at the **same
 service** as the local router — the Inspection hop's, when the route is
 inspected — and carries the **same middleware chain**. `Host` is never rewritten.
-With `proximo.redirect` it gets the same redirect on `web`.
+`proximo.redirect` adds nothing to it: peers reach `:443` only.
 
 - **Peer hosts are a distinct field** of the routed container, never merged into
   its local hosts. The local host list feeds the router rule, the SANs the local

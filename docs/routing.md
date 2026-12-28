@@ -450,9 +450,9 @@ Everything else about the route travels with it unchanged. The peer names go to
 the **same service** through the **same middleware chain** — `proximo.auth`,
 `proximo.cors`, `proximo.header.*` and `proximo.inspect` included — so a
 colleague's request is the request a local browser makes, through another name.
-`proximo.redirect` applies to the peer names with identical semantics: opt-in,
-`302`, and no `:80` route without it. **Replica sets are shared normally**: the
-peer names point at the service, not at one backend.
+`proximo.redirect` is the exception: it covers the local hosts only, because a
+colleague reaches this machine on `:443` and never on `:80`. **Replica sets are
+shared normally**: the peer names point at the service, not at one backend.
 
 `proximo.share` is per container, so a host split across containers with
 `proximo.path` is shared per container. Sharing only the container that serves

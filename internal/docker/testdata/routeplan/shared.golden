@@ -83,13 +83,6 @@ http:
       rule: "Host(`api.studio-01.mesh.internal`) || Host(`api.shop.studio-01.mesh.internal`)"
       service: proximo-shop-api
       tls: {}
-    proximo-shop-api-peer-redirect:
-      entryPoints:
-        - web
-      rule: "Host(`api.studio-01.mesh.internal`) || Host(`api.shop.studio-01.mesh.internal`)"
-      service: proximo-shop-api
-      middlewares:
-        - proximo-shop-api-redirect
   middlewares:
     proximo-shop-api-redirect:
       redirectScheme:
