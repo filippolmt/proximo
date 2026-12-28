@@ -4,12 +4,18 @@ import (
 	"crypto/rand"
 	"crypto/x509"
 	"crypto/x509/pkix"
+	"errors"
+	"fmt"
+	"io/fs"
 	"math/big"
+	"os"
 	"time"
 )
 
 // EnsureCA generates a local CA on first use and reuses an existing one on
-// subsequent runs. It returns the CA certificate and key file paths.
+// subsequent runs. One whose files are readable but hold no working CA is
+// replaced: nothing can be issued with it. It returns the CA certificate and key
+// file paths.
 func EnsureCA() (certPath, keyPath string, err error) {
 	certPath, err = CACertPath()
 	if err != nil {
@@ -20,7 +26,16 @@ func EnsureCA() (certPath, keyPath string, err error) {
 		return "", "", err
 	}
 	if fileExists(certPath) && fileExists(keyPath) {
-		return certPath, keyPath, nil
+		_, _, err := LoadCA(certPath, keyPath)
+		if err == nil {
+			return certPath, keyPath, nil
+		}
+		// A file this user may not read can still hold a good CA.
+		var unreadable *fs.PathError
+		if errors.As(err, &unreadable) {
+			return "", "", err
+		}
+		fmt.Fprintf(os.Stderr, "proximo: warning: the local CA is damaged (%v); generating a new one\n", err)
 	}
 
 	now := time.Now()

@@ -1,8 +1,16 @@
 package tls
 
 import (
+	"bytes"
+	"crypto/ecdsa"
+	"crypto/elliptic"
+	"crypto/rand"
+	"crypto/sha1"
 	"crypto/x509"
 	"encoding/pem"
+	"errors"
+	"fmt"
+	"os"
 	"slices"
 	"testing"
 	"time"
@@ -106,5 +114,76 @@ func TestIssueDefaultCertIsNameless(t *testing.T) {
 	}
 	if _, err := leaf.Verify(x509.VerifyOptions{DNSName: "app.test", Roots: roots}); err == nil {
 		t.Fatal("default cert verifies for app.test")
+	}
+}
+
+// TestEnsureCAReplacesADamagedOne: a CA nothing can be issued with is generated
+// again, but one that cannot be read is left alone.
+func TestEnsureCAReplacesADamagedOne(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
+	certPath, keyPath, err := EnsureCA()
+	if err != nil {
+		t.Fatal(err)
+	}
+	otherKey := func(path string) error {
+		key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+		if err != nil {
+			return err
+		}
+		return writeKeyPEM(path, key)
+	}
+	garbage := func(path string) error { return os.WriteFile(path, []byte("garbage"), 0o600) }
+	for name, damage := range map[string]func() error{
+		"certificate":      func() error { return garbage(certPath) },
+		"key":              func() error { return garbage(keyPath) },
+		"another CA's key": func() error { return otherKey(keyPath) },
+	} {
+		if err := damage(); err != nil {
+			t.Fatal(err)
+		}
+		if _, _, err := EnsureCA(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if _, _, err := LoadCA(certPath, keyPath); err != nil {
+			t.Errorf("%s: the CA is still damaged: %v", name, err)
+		}
+	}
+
+	before, err := os.ReadFile(certPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	// A directory reads as an error whoever runs the test.
+	if err := errors.Join(os.Remove(keyPath), os.Mkdir(keyPath, 0o700)); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := EnsureCA(); err == nil {
+		t.Error("want an error for a CA that cannot be read")
+	}
+	if after, _ := os.ReadFile(certPath); !bytes.Equal(before, after) {
+		t.Error("a CA that could not be read was replaced")
+	}
+}
+
+// TestReplacedCAs: only certificates that carry the local CA's exact name are
+// taken for a previous one, and never the current one.
+func TestReplacedCAs(t *testing.T) {
+	ca := func(cn string) *x509.Certificate {
+		pemBytes := teamRootPEM(t, func(c *x509.Certificate) { c.Subject.CommonName = cn })
+		c, err := parseCertPEM(pemBytes)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return c
+	}
+	current, old, other := ca(caCommonName), ca(caCommonName), ca("acme "+caCommonName)
+	var bundle []byte
+	for _, c := range []*x509.Certificate{old, current, other} {
+		bundle = append(bundle, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: c.Raw})...)
+	}
+	want := []string{fmt.Sprintf("%X", sha1.Sum(old.Raw))}
+	if got := replacedCAs(bundle, current.Raw); !slices.Equal(got, want) {
+		t.Errorf("replacedCAs = %v, want %v", got, want)
 	}
 }

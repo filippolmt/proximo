@@ -193,8 +193,11 @@ the CA never made it into the browser's store or was regenerated.
 - **Idempotent**: the system-store add is a no-op when already trusted; the NSS
   add removes any stale entry first. Re-run it freely.
 - **Needs sudo, no Docker**: it only writes host trust stores.
-- Reuses the existing CA (it never rotates it), so already-issued certificates
-  stay valid. **Fully restart the browser afterwards** to pick up the CA.
+- Reuses the existing CA, so already-issued certificates stay valid. Only one whose
+  files are damaged is replaced; then run `proximo install`, which also hands the
+  new CA to the stack.
+- On macOS, a previous local CA still in the system keychain is removed.
+  **Fully restart the browser afterwards** to pick up the CA.
 
 **Peer sharing.** `trust` and `install`: with `team-root` set, also install the team root
 in the system and NSS stores, as a second anchor, under names of its own; without
