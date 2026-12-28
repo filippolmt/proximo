@@ -2,6 +2,7 @@ package checks
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"net"
 	"slices"
@@ -15,7 +16,8 @@ import (
 	"github.com/filippolmt/proximo/internal/tls"
 )
 
-// The peer Checks (docs/cli.md#the-peer-checks). On a machine that has not opted
+// The peer Checks (docs/cli.md#the-peer-checks). peer-dns and peer-relay are
+// also the roles of the services they ask. On a machine that has not opted
 // in every one of them is Skipped, and no other Check reads a peer value.
 const (
 	IDPeerIntermediate = "peer-intermediate"
@@ -64,6 +66,32 @@ func heldDetail(env Env, addr string) string {
 		return config.AddressNotHeld
 	}
 	return "is held by an interface of this machine"
+}
+
+// peerFailure is the Result of a peer service that did not answer this machine:
+// err is why, nil when it answered wrongly. It is a failure, unless the machine
+// cannot reach its own mesh address: a path no colleague takes, so all it can
+// say is that Docker has the service up, and which command asks from elsewhere.
+func peerFailure(ctx context.Context, env Env, role string, port int, proto string, err error, detail, elsewhere string) Result {
+	addr := env.Peer.Address
+	addrs, addrsErr := env.InterfaceAddrs()
+	// A timeout alone is not enough: under Docker Desktop a wedged service can
+	// time out too.
+	if !timedOut(err) || addrsErr != nil || !config.AddressHeld(addr, addrs) || !timedOut(env.DialUnheld(ctx, addr)) {
+		return Failed("proximo up", "%s; %s %s", detail, addr, heldDetail(env, addr))
+	}
+	switch up, err := env.PeerPublished(ctx, role, addr, port, proto); {
+	case err != nil:
+		return Failed("proximo up", "%s; Docker could not say whether %s is running: %v", detail, role, err)
+	case !up:
+		return Failed("proximo up", "%s; %s is not running and published on %s:%d", detail, role, addr, port)
+	}
+	return Skipped("this machine cannot reach its own mesh address %s; ask from another machine on the mesh: %s", addr, elsewhere)
+}
+
+func timedOut(err error) bool {
+	var ne net.Error
+	return errors.As(err, &ne) && ne.Timeout()
 }
 
 func peerChecks(env Env) []Check {
@@ -163,11 +191,12 @@ func peerChecks(env Env) []Check {
 				if err == nil && addr == p.Address {
 					return Passed("%s answers %s on %s", sentinel, p.Address, server)
 				}
-				held := heldDetail(env, p.Address)
+				detail := fmt.Sprintf("%s answered %q for %s, want %s", server, addr, sentinel, p.Address)
 				if err != nil {
-					return Failed("proximo up", "%s did not answer %s: %v; %s %s", server, sentinel, err, p.Address, held)
+					detail = fmt.Sprintf("%s did not answer %s: %v", server, sentinel, err)
 				}
-				return Failed("proximo up", "%s answered %q for %s, want %s; %s %s", server, addr, sentinel, p.Address, p.Address, held)
+				return peerFailure(ctx, env, IDPeerDNS, config.PeerDNSPort, "udp", err, detail,
+					fmt.Sprintf("dig @%s -p %d %s +short", p.Address, config.PeerDNSPort, sentinel))
 			},
 		},
 		{
@@ -183,11 +212,12 @@ func peerChecks(env Env) []Check {
 				// through the relay. A completed handshake is the proof: whether
 				// the certificate is valid is peer-intermediate's question.
 				server := net.JoinHostPort(p.Address, strconv.Itoa(config.PeerRelayPort))
-				detail, ok := answersTLS(ctx, env, server, sentinel)
-				if ok {
+				detail, err := answersTLS(ctx, env, server, sentinel)
+				if err == nil {
 					return Passed("%s", detail)
 				}
-				return Failed("proximo up", "%s; %s %s", detail, p.Address, heldDetail(env, p.Address))
+				return peerFailure(ctx, env, IDPeerRelay, config.PeerRelayPort, "tcp", err, detail,
+					fmt.Sprintf("openssl s_client -connect %s -servername %s", server, sentinel))
 			},
 		},
 		{
