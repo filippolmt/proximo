@@ -248,8 +248,8 @@ Each reconcile:
    container, or per set of Replicas, targeting `<container-name>:<port>` for
    each, or the inspector when under Inspection. `proximo.auth` passwords are
    hashed first. Stale files are removed.
-6. **Issues the certificates**, then writes the TLS config that lists them, and
-   last removes those of containers no longer routed.
+6. **Issues the certificates** and the TLS config that lists them, and removes
+   those of containers no longer routed.
 
 The backend URL uses the **container name**, not its IP: once Traefik is on the
 container's network, Docker's embedded DNS resolves the name, and names survive
