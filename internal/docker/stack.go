@@ -9,6 +9,7 @@ import (
 	"embed"
 	"errors"
 	"fmt"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -24,6 +25,7 @@ import (
 
 	"github.com/filippolmt/proximo/internal/config"
 	"github.com/filippolmt/proximo/internal/observability"
+	"github.com/filippolmt/proximo/internal/tls"
 	"github.com/filippolmt/proximo/internal/version"
 )
 
@@ -278,8 +280,8 @@ func writeEnv(stackDir, tld, image, subnet string) error {
 }
 
 // EnvImage returns the stack image ref recorded in the materialized .env, or ""
-// when nothing has been materialized yet. It is how `up` and `update` see the
-// sticky --image override they are about to keep or clear.
+// when nothing has been materialized yet. It is how a converge sees the
+// sticky --image override it is about to keep or clear.
 func EnvImage() (string, error) {
 	dir, err := StackDir()
 	if err != nil {
@@ -403,20 +405,34 @@ func (o ConvergeOpts) EffectiveImage() string {
 // Converge materializes the embedded stack to disk and brings it up with
 // ref-aware pull freshness. It is the single bring-up path shared by `proximo
 // up`, `install`, and `proximo update`, so "update now" and "update on next
-// start" cannot drift.
-func Converge(tld, certDir string, opts ConvergeOpts) error {
-	return convergeWith(defaultComposer, dockerStackReader{}, tld, certDir, opts)
+// start" cannot drift. out is the command's standard output, where a change of
+// stack image is announced.
+func Converge(out io.Writer, tld string, opts ConvergeOpts) error {
+	return convergeWith(defaultComposer, dockerStackReader{}, out, tld, opts)
 }
 
 // convergeWith is Converge with the Composer and the stackReader injected, so
 // fakes can assert the issued command sequence for mobile/immutable refs and
 // Force without Docker.
-func convergeWith(c Composer, r stackReader, tld, certDir string, opts ConvergeOpts) error {
-	_, err := convergeCore(c, r, tld, certDir, opts)
+func convergeWith(c Composer, r stackReader, out io.Writer, tld string, opts ConvergeOpts) error {
+	_, err := convergeCore(c, r, out, tld, opts)
 	return err
 }
 
-// convergeCore materializes the stack and runs the core converge, returning the
+// reportImage prints the image a converge is about to run whenever it differs
+// from the one the .env records — most importantly the reversal when a sticky
+// --image override is dropped, which any converge without the flag does and
+// which would otherwise be silent. It must run before the .env is rewritten.
+func reportImage(out io.Writer, image string) {
+	prev, err := EnvImage()
+	if err != nil || prev == "" || prev == image {
+		return
+	}
+	fmt.Fprintf(out, "Stack image: %s (was %s).\n", image, prev)
+}
+
+// convergeCore resolves the certificate directory, reports a change of stack
+// image, materializes the stack and runs the core converge, returning the
 // stack directory so a caller can stage further compose commands into the same
 // project. It is the one place the effective image is resolved and the one
 // place a failure becomes a Remedy — which is why the observability bring-up
@@ -424,8 +440,13 @@ func convergeWith(c Composer, r stackReader, tld, certDir string, opts ConvergeO
 // image has nothing to do with them failing. The one exception is a converge
 // that recreates the Stack network: its down removed the observability
 // services, so it brings back the ones that were running, best-effort.
-func convergeCore(c Composer, r stackReader, tld, certDir string, opts ConvergeOpts) (string, error) {
+func convergeCore(c Composer, r stackReader, out io.Writer, tld string, opts ConvergeOpts) (string, error) {
+	certDir, err := tls.Dir()
+	if err != nil {
+		return "", err
+	}
 	image := opts.EffectiveImage()
+	reportImage(out, image)
 	cfg, err := config.Load()
 	if err != nil {
 		return "", err
@@ -687,16 +708,16 @@ func remedyFor(r stackReader, image string, err error) error {
 // once the hub is reachable), then brings up the metrics agent. Sequencing the
 // agent after the bootstrap guarantees it never starts without its hub
 // credentials (design D4). bootstrap may be nil (e.g. in tests).
-func ConvergeObservability(tld, certDir string, opts ConvergeOpts, bootstrap func(stackDir string) error) error {
-	return convergeObservabilityWith(defaultComposer, dockerStackReader{}, tld, certDir, opts, bootstrap)
+func ConvergeObservability(out io.Writer, tld string, opts ConvergeOpts, bootstrap func(stackDir string) error) error {
+	return convergeObservabilityWith(defaultComposer, dockerStackReader{}, out, tld, opts, bootstrap)
 }
 
 // convergeObservabilityWith is ConvergeObservability with the Composer and the
 // stackReader injected, so fakes can assert the staged command sequence without
 // Docker. The default `up` carries no --profile flag (core only); only the hub
 // and agent bring-ups activate the observability profile.
-func convergeObservabilityWith(c Composer, r stackReader, tld, certDir string, opts ConvergeOpts, bootstrap func(stackDir string) error) error {
-	dir, err := convergeCore(c, r, tld, certDir, opts)
+func convergeObservabilityWith(c Composer, r stackReader, out io.Writer, tld string, opts ConvergeOpts, bootstrap func(stackDir string) error) error {
+	dir, err := convergeCore(c, r, out, tld, opts)
 	if err != nil {
 		return err
 	}

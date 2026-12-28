@@ -413,15 +413,7 @@ func newConfigSubnetCmd() *cobra.Command {
 				return fmt.Errorf("could not read whether the stack runs, so the subnet is not saved: %w", err)
 			}
 			if running {
-				certDir, err := tls.Dir()
-				if err != nil {
-					return err
-				}
-				// Like every converge without --image, this one clears a
-				// sticky override, so it says so.
-				opts := docker.ConvergeOpts{Subnet: subnet}
-				reportImage(out, opts)
-				if err := convergeStack(cfg.TLD, certDir, opts); err != nil {
+				if err := convergeStack(out, cfg.TLD, docker.ConvergeOpts{Subnet: subnet}); err != nil {
 					return err
 				}
 			}
@@ -491,16 +483,7 @@ func runConfigTLD(cmd *cobra.Command, raw string) error {
 		return err
 	}
 
-	certDir, err := tls.Dir()
-	if err != nil {
-		return err
-	}
-	// This converge is a side effect of changing the TLD, which makes it the
-	// easiest place for the stack's image to change unannounced — including a
-	// sticky --image override, which any converge without the flag clears.
-	opts := docker.ConvergeOpts{}
-	reportImage(out, opts)
-	if err := docker.Converge(newTLD, certDir, opts); err != nil {
+	if err := docker.Converge(out, newTLD, docker.ConvergeOpts{}); err != nil {
 		return err
 	}
 

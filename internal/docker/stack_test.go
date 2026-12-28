@@ -1,8 +1,10 @@
 package docker
 
 import (
+	"bytes"
 	"errors"
 	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"slices"
@@ -12,6 +14,7 @@ import (
 	"github.com/moby/moby/api/types/container"
 
 	"github.com/filippolmt/proximo/internal/config"
+	"github.com/filippolmt/proximo/internal/tls"
 )
 
 // TestReplaceSentinels covers the pure substitution lifted out of Materialize:
@@ -207,7 +210,7 @@ func TestConvergeRunsCommandSequence(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			c := &recordComposer{}
-			if err := convergeWith(c, fakeStackReader{}, "test", "", ConvergeOpts{Force: tc.force, Image: tc.image}); err != nil {
+			if err := convergeWith(c, fakeStackReader{}, io.Discard, "test", ConvergeOpts{Force: tc.force, Image: tc.image}); err != nil {
 				t.Fatalf("convergeWith: %v", err)
 			}
 			want := composeConvergeCmds(tc.image, tc.force)
@@ -236,7 +239,7 @@ func TestConvergeWritesImageEnv(t *testing.T) {
 			t.Setenv("HOME", t.TempDir())
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			t.Setenv("PROXIMO_SRC", tc.src)
-			if err := convergeWith(&recordComposer{}, fakeStackReader{}, "test", "", ConvergeOpts{Image: tc.give}); err != nil {
+			if err := convergeWith(&recordComposer{}, fakeStackReader{}, io.Discard, "test", ConvergeOpts{Image: tc.give}); err != nil {
 				t.Fatalf("convergeWith: %v", err)
 			}
 			got, err := EnvImage()
@@ -553,7 +556,7 @@ func TestObservabilityConvergeSequence(t *testing.T) {
 		bootstrapAt = len(c.cmds)
 		return nil
 	}
-	if err := convergeObservabilityWith(c, fakeStackReader{}, "test", "", ConvergeOpts{}, bootstrap); err != nil {
+	if err := convergeObservabilityWith(c, fakeStackReader{}, io.Discard, "test", ConvergeOpts{}, bootstrap); err != nil {
 		t.Fatalf("convergeObservabilityWith: %v", err)
 	}
 
@@ -745,7 +748,7 @@ func TestConvergeRemedyOnFailedPull(t *testing.T) {
 			t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 			t.Setenv("PROXIMO_SRC", "")
 
-			err := convergeWith(errComposer{}, fakeStackReader{noImage: !tc.present}, "test", "", ConvergeOpts{Image: tc.image})
+			err := convergeWith(errComposer{}, fakeStackReader{noImage: !tc.present}, io.Discard, "test", ConvergeOpts{Image: tc.image})
 			if err == nil {
 				t.Fatal("convergeWith on a failing composer returned nil")
 			}
@@ -838,5 +841,109 @@ func TestAccessLogConfigured(t *testing.T) {
 		} else if got != tc.want {
 			t.Errorf("%s: accessLogConfigured = %v, want %v", name, got, tc.want)
 		}
+	}
+}
+
+// envSpy is a command's standard output that notes, at every write, the stack
+// image the .env still records and how many compose commands already ran.
+type envSpy struct {
+	bytes.Buffer
+	c    *failingUps
+	seen []string
+	ran  int
+}
+
+func (s *envSpy) Write(p []byte) (int, error) {
+	image, err := EnvImage()
+	if err != nil {
+		return 0, err
+	}
+	s.seen = append(s.seen, image)
+	s.ran += len(s.c.cmds)
+	return s.Buffer.Write(p)
+}
+
+// TestConvergeReportsAnImageChange pins that a converge which changes the stack
+// image says so once, on the command's output, while the .env still records the
+// ref being replaced and before any compose command runs. The refs are the
+// ones the converge uses: naming the canonical one while a PROXIMO_SRC checkout
+// starts a local image would announce one thing and run another.
+func TestConvergeReportsAnImageChange(t *testing.T) {
+	const prev = "ghcr.io/filippolmt/proximo:v0.0.1"
+	core := func(c Composer, r stackReader, out io.Writer, opts ConvergeOpts) error {
+		return convergeWith(c, r, out, "test", opts)
+	}
+	withObs := func(c Composer, r stackReader, out io.Writer, opts ConvergeOpts) error {
+		return convergeObservabilityWith(c, r, out, "test", opts, nil)
+	}
+	for _, tc := range []struct {
+		name     string
+		converge func(Composer, stackReader, io.Writer, ConvergeOpts) error
+		subnet   string // the network the stack is on, "" for none
+		failUps  int
+		opts     ConvergeOpts
+		src      string
+		want     string
+	}{
+		{name: "core", converge: core, opts: ConvergeOpts{Image: testImage}, want: testImage},
+		{name: "observability", converge: withObs, opts: ConvergeOpts{Image: testImage}, want: testImage},
+		{name: "a cleared override", converge: core, want: CanonicalImage()},
+		{name: "a PROXIMO_SRC checkout", converge: core, src: "/checkout", want: devImage},
+		{name: "subnet move", converge: core, subnet: "172.18.0.0/16", opts: ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"}, want: testImage},
+		{name: "subnet rollback", converge: core, subnet: "172.18.0.0/16", failUps: 1, opts: ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"}, want: testImage},
+		{name: "subnet rollback with observability", converge: withObs, subnet: "172.18.0.0/16", failUps: 1, opts: ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"}, want: testImage},
+		{name: "unchanged image", converge: core, opts: ConvergeOpts{Image: prev}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			stack := stubStack(t, tc.subnet, false)
+			t.Setenv("PROXIMO_SRC", tc.src)
+			if _, err := Materialize("test", "", prev); err != nil {
+				t.Fatal(err)
+			}
+			c := &failingUps{n: tc.failUps}
+			out := &envSpy{c: c}
+			err := tc.converge(c, stack, out, tc.opts)
+			if (err != nil) != (tc.failUps > 0) {
+				t.Fatalf("converge = %v", err)
+			}
+			if tc.want == "" {
+				if out.Len() != 0 {
+					t.Errorf("output = %q, want nothing when the image is unchanged", out.String())
+				}
+				return
+			}
+			if want := "Stack image: " + tc.want + " (was " + prev + ").\n"; out.String() != want {
+				t.Errorf("output = %q, want %q", out.String(), want)
+			}
+			if !slices.Equal(out.seen, []string{prev}) {
+				t.Errorf(".env image at each write = %v, want one write while it still records %s", out.seen, prev)
+			}
+			if out.ran != 0 {
+				t.Errorf("reported after %d compose commands, want before the first", out.ran)
+			}
+		})
+	}
+}
+
+// A converge finds the CA itself: without it the watcher would run without TLS
+// and nothing would say so.
+func TestConvergeCopiesTheCA(t *testing.T) {
+	stack := stubStack(t, "", false)
+	certDir, err := tls.Dir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(certDir, "ca.pem"), []byte("the CA"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := convergeWith(&recordComposer{}, stack, io.Discard, "test", ConvergeOpts{Image: testImage}); err != nil {
+		t.Fatal(err)
+	}
+	dir, err := StackDir()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := os.ReadFile(filepath.Join(dir, "ca", "ca.pem")); err != nil || string(got) != "the CA" {
+		t.Errorf("stack CA = %q (err %v), want the one in the certificate directory", got, err)
 	}
 }

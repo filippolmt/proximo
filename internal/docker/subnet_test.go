@@ -2,6 +2,7 @@ package docker
 
 import (
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -65,10 +66,10 @@ func TestConvergeAsksTheDaemonNothing(t *testing.T) {
 		t.Fatal(err)
 	}
 	// One failed up reaches every reading: ports, subnet, observability, image.
-	if err := convergeWith(&failingUps{n: 1}, stack, "test", "", ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"}); err == nil {
+	if err := convergeWith(&failingUps{n: 1}, stack, io.Discard, "test", ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"}); err == nil {
 		t.Fatal("converge onto a refused subnet succeeded")
 	}
-	if err := convergeObservabilityWith(&recordComposer{}, stack, "test", "", ConvergeOpts{Image: testImage}, nil); err != nil {
+	if err := convergeObservabilityWith(&recordComposer{}, stack, io.Discard, "test", ConvergeOpts{Image: testImage}, nil); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -137,14 +138,14 @@ func TestComposeDeclaresTheStackSubnet(t *testing.T) {
 
 func TestConvergeWritesTheConfiguredSubnet(t *testing.T) {
 	stack := stubStack(t, "", false)
-	if err := convergeWith(&recordComposer{}, stack, "test", "", ConvergeOpts{Image: testImage}); err != nil {
+	if err := convergeWith(&recordComposer{}, stack, io.Discard, "test", ConvergeOpts{Image: testImage}); err != nil {
 		t.Fatal(err)
 	}
 	if got := envSubnet(t); got != config.DefaultSubnet {
 		t.Errorf("PROXIMO_SUBNET = %q, want the default %s", got, config.DefaultSubnet)
 	}
 	// An explicit subnet wins over the configured one, and is not persisted.
-	if err := convergeWith(&recordComposer{}, stack, "test", "", ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"}); err != nil {
+	if err := convergeWith(&recordComposer{}, stack, io.Discard, "test", ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"}); err != nil {
 		t.Fatal(err)
 	}
 	if got := envSubnet(t); got != "10.9.0.0/24" {
@@ -162,7 +163,7 @@ func TestConvergeKeepsAMatchingOrAbsentNetwork(t *testing.T) {
 			t.Fatal(err)
 		}
 		c := &recordComposer{}
-		if err := convergeWith(c, stack, "test", "", ConvergeOpts{Image: testImage}); err != nil {
+		if err := convergeWith(c, stack, io.Discard, "test", ConvergeOpts{Image: testImage}); err != nil {
 			t.Fatal(err)
 		}
 		if hasDown(c.cmds) {
@@ -177,7 +178,7 @@ func TestConvergeRecreatesAnInheritedNetwork(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &recordComposer{}
-	if err := convergeWith(c, stack, "test", "", ConvergeOpts{Image: testImage}); err != nil {
+	if err := convergeWith(c, stack, io.Discard, "test", ConvergeOpts{Image: testImage}); err != nil {
 		t.Fatal(err)
 	}
 	// Every profile, or a running profile service keeps Compose from
@@ -196,7 +197,7 @@ func TestConvergeRestoresObservabilityAfterARecreate(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &recordComposer{}
-	if err := convergeWith(c, stack, "test", "", ConvergeOpts{Image: testImage}); err != nil {
+	if err := convergeWith(c, stack, io.Discard, "test", ConvergeOpts{Image: testImage}); err != nil {
 		t.Fatal(err)
 	}
 	if last := c.cmds[len(c.cmds)-1]; !slices.Equal(last, []string{"--profile", observabilityProfile, "up", "-d"}) {
@@ -206,7 +207,7 @@ func TestConvergeRestoresObservabilityAfterARecreate(t *testing.T) {
 	// Without a recreate, a running observability profile is left alone.
 	stack = stubStack(t, config.DefaultSubnet, true)
 	c = &recordComposer{}
-	if err := convergeWith(c, stack, "test", "", ConvergeOpts{Image: testImage}); err != nil {
+	if err := convergeWith(c, stack, io.Discard, "test", ConvergeOpts{Image: testImage}); err != nil {
 		t.Fatal(err)
 	}
 	if slices.ContainsFunc(c.cmds, func(a []string) bool { return slices.Contains(a, observabilityProfile) }) {
@@ -220,7 +221,7 @@ func TestConvergeRollsBackANetworkDockerRefuses(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &failingUps{n: 1}
-	err := convergeWith(c, stack, "test", "", ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"})
+	err := convergeWith(c, stack, io.Discard, "test", ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"})
 	if err == nil {
 		t.Fatal("converge onto a refused subnet succeeded")
 	}
@@ -244,7 +245,7 @@ func TestConvergeReportsAFailedRollback(t *testing.T) {
 	if _, err := Materialize("test", "", testImage); err != nil {
 		t.Fatal(err)
 	}
-	err := convergeWith(&failingUps{n: 2}, stack, "test", "", ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"})
+	err := convergeWith(&failingUps{n: 2}, stack, io.Discard, "test", ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"})
 	if err == nil {
 		t.Fatal("converge with a failed rollback succeeded")
 	}
@@ -267,7 +268,7 @@ func TestARolledBackStackGetsObservabilityBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &failingUps{n: 1}
-	if err := convergeWith(c, stack, "test", "", ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"}); err == nil {
+	if err := convergeWith(c, stack, io.Discard, "test", ConvergeOpts{Image: testImage, Subnet: "10.9.0.0/24"}); err == nil {
 		t.Fatal("converge onto a refused subnet succeeded")
 	}
 	if last := c.cmds[len(c.cmds)-1]; !slices.Equal(last, []string{"--profile", observabilityProfile, "up", "-d"}) {
@@ -282,7 +283,7 @@ func TestAFailedDownIsRolledBack(t *testing.T) {
 	if _, err := Materialize("test", "", testImage); err != nil {
 		t.Fatal(err)
 	}
-	err := convergeWith(&failingDown{}, stack, "test", "", ConvergeOpts{Image: testImage})
+	err := convergeWith(&failingDown{}, stack, io.Discard, "test", ConvergeOpts{Image: testImage})
 	if err == nil || !strings.Contains(err.Error(), "it is back on 172.18.0.0/16") {
 		t.Fatalf("converge after a failed down = %v, want it back on the old subnet", err)
 	}
@@ -300,7 +301,7 @@ func TestAMissingImageIsNotRolledBack(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &failingUps{n: 1}
-	err := convergeWith(c, stack, "test", "", ConvergeOpts{Image: testImage})
+	err := convergeWith(c, stack, io.Discard, "test", ConvergeOpts{Image: testImage})
 	if err == nil || !strings.Contains(err.Error(), "Remedy: docker pull "+testImage) || strings.Contains(err.Error(), "config subnet") {
 		t.Fatalf("converge with a missing image = %v, want only the pull Remedy", err)
 	}
@@ -317,7 +318,7 @@ func TestAnInvalidConfiguredSubnetIsRefusedBeforeTheDown(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &recordComposer{}
-	err := convergeWith(c, stack, "test", "", ConvergeOpts{Image: testImage})
+	err := convergeWith(c, stack, io.Discard, "test", ConvergeOpts{Image: testImage})
 	if err == nil || !strings.Contains(err.Error(), "Remedy: proximo config subnet <cidr>") {
 		t.Fatalf("converge with an invalid subnet = %v, want the config subnet Remedy", err)
 	}
@@ -335,7 +336,7 @@ func TestAnUnreadableObservabilityStateStillMoves(t *testing.T) {
 		t.Fatal(err)
 	}
 	c := &recordComposer{}
-	if err := convergeWith(c, stack, "test", "", ConvergeOpts{Image: testImage}); err != nil {
+	if err := convergeWith(c, stack, io.Discard, "test", ConvergeOpts{Image: testImage}); err != nil {
 		t.Fatal(err)
 	}
 	if !hasDown(c.cmds) {
