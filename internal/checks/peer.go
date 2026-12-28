@@ -67,25 +67,32 @@ func heldDetail(env Env, addr string) string {
 	return "is held by an interface of this machine"
 }
 
-// peerFailure is the Result of a peer service that did not answer this machine:
-// err is why, nil when it answered wrongly. It is a failure, unless the machine
-// cannot reach its own mesh address: a path no colleague takes, so all it can
-// say is that Docker has the service up, and which command asks from elsewhere.
-func peerFailure(ctx context.Context, env Env, svc docker.PeerService, err error, detail, elsewhere string) Result {
+// unanswered is a question a peer service did not answer rightly.
+type unanswered struct {
+	svc       docker.PeerService
+	err       error  // nil when the answer was wrong
+	detail    string // what happened, for the Detail
+	elsewhere string // the command that asks from another machine on the mesh
+}
+
+// result is a failure, unless the machine cannot reach its own mesh address: a
+// path no colleague takes, so all it can say is that Docker has the service up,
+// and which command asks from elsewhere.
+func (u unanswered) result(ctx context.Context, env Env) Result {
 	addr := env.Peer.Address
 	addrs, addrsErr := env.InterfaceAddrs()
 	// A timeout alone is not enough: under Docker Desktop a wedged service can
 	// time out too.
-	if !timedOut(err) || addrsErr != nil || !config.AddressHeld(addr, addrs) || !timedOut(env.DialUnheld(ctx, addr)) {
-		return Failed("proximo up", "%s; %s %s", detail, addr, heldDetail(env, addr))
+	if !timedOut(u.err) || addrsErr != nil || !config.AddressHeld(addr, addrs) || !timedOut(env.DialUnheld(ctx, addr)) {
+		return Failed("proximo up", "%s; %s %s", u.detail, addr, heldDetail(env, addr))
 	}
-	switch up, err := env.PeerPublished(ctx, svc, addr); {
+	switch up, err := env.PeerPublished(ctx, u.svc, addr); {
 	case err != nil:
-		return Failed("proximo up", "%s; Docker could not say whether %s is running: %v", detail, svc.Role, err)
+		return Failed("proximo up", "%s; Docker could not say whether %s is running: %v", u.detail, u.svc.Role, err)
 	case !up:
-		return Failed("proximo up", "%s; %s is not running and published on %s:%d", detail, svc.Role, addr, svc.Port)
+		return Failed("proximo up", "%s; %s is not running and published on %s:%d", u.detail, u.svc.Role, addr, u.svc.Port)
 	}
-	return Skipped("this machine cannot reach its own mesh address %s; ask from another machine on the mesh: %s", addr, elsewhere)
+	return Skipped("this machine cannot reach its own mesh address %s; ask from another machine on the mesh: %s", addr, u.elsewhere)
 }
 
 func timedOut(err error) bool {
@@ -194,8 +201,10 @@ func peerChecks(env Env) []Check {
 				if err != nil {
 					detail = fmt.Sprintf("%s did not answer %s: %v", server, sentinel, err)
 				}
-				return peerFailure(ctx, env, docker.PeerDNS, err, detail,
-					fmt.Sprintf("dig @%s -p %d %s +short", p.Address, config.PeerDNSPort, sentinel))
+				return unanswered{
+					svc: docker.PeerDNS, err: err, detail: detail,
+					elsewhere: fmt.Sprintf("dig @%s -p %d %s +short", p.Address, config.PeerDNSPort, sentinel),
+				}.result(ctx, env)
 			},
 		},
 		{
@@ -215,8 +224,10 @@ func peerChecks(env Env) []Check {
 				if err == nil {
 					return Passed("%s", detail)
 				}
-				return peerFailure(ctx, env, docker.PeerRelay, err, detail,
-					fmt.Sprintf("openssl s_client -connect %s -servername %s", server, sentinel))
+				return unanswered{
+					svc: docker.PeerRelay, err: err, detail: detail,
+					elsewhere: fmt.Sprintf("openssl s_client -connect %s -servername %s", server, sentinel),
+				}.result(ctx, env)
 			},
 		},
 		{

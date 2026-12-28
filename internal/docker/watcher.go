@@ -775,19 +775,19 @@ func renderRouter(rc routedContainer) []byte {
 	// The dashboard self-route has no backend to inspect.
 	inspecting := rc.inspect && !rc.internal
 
-	// The websecure router references its curated middlewares in the fixed chain
+	// The HTTPS routers reference their curated middlewares in the fixed chain
 	// order auth -> cors -> headers, then the path-strip (closest to the backend).
-	websecureMW := rc.mw.chainRefs(id)
+	tlsMW := rc.mw.chainRefs(id)
 	if stripping {
-		websecureMW = append(websecureMW, stripID)
+		tlsMW = append(tlsMW, stripID)
 	}
 	if inspecting {
-		websecureMW = append(websecureMW, inspectID)
+		tlsMW = append(tlsMW, inspectID)
 	}
 
 	var b strings.Builder
 	// writeRuleAndService emits the rule, prefix-length priority, and service —
-	// shared verbatim by the websecure router and the optional web (redirect)
+	// shared verbatim by the HTTPS routers and the optional web (redirect)
 	// router. Priority from prefix byte length makes the most specific prefix
 	// win, and keeps a bare host (no priority => Traefik default) below any
 	// PathPrefix.
@@ -808,9 +808,9 @@ func renderRouter(rc routedContainer) []byte {
 		fmt.Fprintf(&b, "    %s:\n", routerID)
 		fmt.Fprintf(&b, "      entryPoints:\n        - %s\n", entryPoint)
 		writeRuleAndService(rule)
-		if len(websecureMW) > 0 {
+		if len(tlsMW) > 0 {
 			b.WriteString("      middlewares:\n")
-			for _, name := range websecureMW {
+			for _, name := range tlsMW {
 				fmt.Fprintf(&b, "        - %s\n", name)
 			}
 		}

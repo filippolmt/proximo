@@ -31,33 +31,33 @@ type PortOwner struct {
 // loopback-specific bind succeed while another process holds the wildcard
 // address, which is exactly how Docker publishes :80 and :443.
 func LoopbackPorts(ctx context.Context) (map[string]PortOwner, error) {
-	cli, err := newClient()
+	cs, err := listContainers(ctx)
 	if err != nil {
 		return nil, err
 	}
-	defer cli.Close()
-
-	res, err := cli.ContainerList(ctx, client.ContainerListOptions{})
-	if err != nil {
-		return nil, err
-	}
-	return portOwners(res.Items), nil
+	return portOwners(cs), nil
 }
 
 // PeerPublished reports whether svc is running and publishes its port on
 // address. LoopbackPorts cannot say: it leaves the mesh address out.
 func PeerPublished(ctx context.Context, svc PeerService, address string) (bool, error) {
-	cli, err := newClient()
+	cs, err := listContainers(ctx)
 	if err != nil {
 		return false, err
+	}
+	return peerPublished(cs, svc, address), nil
+}
+
+// listContainers is Docker's default list, the containers that are not stopped.
+func listContainers(ctx context.Context) ([]container.Summary, error) {
+	cli, err := newClient()
+	if err != nil {
+		return nil, err
 	}
 	defer cli.Close()
 
 	res, err := cli.ContainerList(ctx, client.ContainerListOptions{})
-	if err != nil {
-		return false, err
-	}
-	return peerPublished(res.Items, svc, address), nil
+	return res.Items, err
 }
 
 func peerPublished(cs []container.Summary, svc PeerService, address string) bool {
