@@ -38,9 +38,10 @@ func newConfigCmd() *cobra.Command {
 	return cmd
 }
 
-// The peer values are set one per subcommand, and validated here — at the
-// moment a person types them, never at reconcile and never as a refusal to
-// start. What a machine can decide is refused; what it cannot is reported.
+// The peer values are set one per subcommand — config csr can set two — and
+// validated here — at the moment a person types them, never at reconcile and
+// never as a refusal to start. What a machine can decide is refused; what it
+// cannot is reported.
 
 func newConfigMachineCmd() *cobra.Command {
 	return &cobra.Command{
@@ -120,13 +121,17 @@ func newConfigAddressCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			// A report, never a refusal: a correct address is held by nothing
-			// whenever the mesh client is down.
-			if addrs, err := interfaceAddrs(); err == nil && !config.AddressHeld(a, addrs) {
-				fmt.Fprintf(cmd.OutOrStdout(), "%s%s is not held by any interface of this machine right now.\n", warnPrefix, a)
-			}
+			warnAddress(cmd.OutOrStdout(), a)
 			return savePeerValue(cmd, "address", a, func(c *config.Config) { c.Address = a }, config.AddressRule)
 		},
+	}
+}
+
+// warnAddress reports an address no interface holds. A report, never a refusal:
+// a correct address is held by nothing whenever the mesh client is down.
+func warnAddress(out io.Writer, a string) {
+	if addrs, err := interfaceAddrs(); err == nil && !config.AddressHeld(a, addrs) {
+		fmt.Fprintf(out, "%s%s is not held by any interface of this machine right now.\n", warnPrefix, a)
 	}
 }
 
@@ -197,13 +202,23 @@ func newConfigMeshRemedyCmd() *cobra.Command {
 
 func newConfigCSRCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "csr",
+		Use:   "csr [<label> <mesh-ip>]",
 		Short: "Print the certificate signing request for this machine's intermediate",
 		Long: "Print, on stdout and nothing else, the CSR a custodian signs into this\n" +
 			"machine's intermediate. The machine key is created only if none exists\n" +
-			"and never leaves the machine; run again, the same CSR is printed.",
-		Args: cobra.NoArgs,
-		RunE: func(cmd *cobra.Command, _ []string) error {
+			"and never leaves the machine; run again, the same CSR is printed.\n\n" +
+			"With a machine label and this machine's own address on the mesh, it sets\n" +
+			"both first, as config machine and config address do, and says so on stderr.",
+		Args: func(_ *cobra.Command, args []string) error {
+			if len(args) != 0 && len(args) != 2 {
+				return fmt.Errorf("config csr takes the machine label and this machine's address on the mesh, or neither\n    Remedy: proximo config csr <label> <mesh-ip>")
+			}
+			return nil
+		},
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if len(args) == 2 {
+				return runConfigCSRSet(cmd, args[0], args[1])
+			}
 			cfg, err := config.Load()
 			if err != nil {
 				return err
@@ -219,6 +234,51 @@ func newConfigCSRCmd() *cobra.Command {
 			return err
 		},
 	}
+}
+
+// runConfigCSRSet sets the machine label and the address, and prints the CSR.
+// Everything is judged before the first change, and stdout carries the CSR
+// alone.
+func runConfigCSRSet(cmd *cobra.Command, label, ip string) error {
+	machine, err := config.NormalizeMachine(label)
+	if err != nil {
+		return err
+	}
+	address, err := config.ParseAddress(ip)
+	if err != nil {
+		return err
+	}
+	// Peek, not Load: a refusal must not create the state home.
+	cfg, err := config.Peek()
+	if err != nil {
+		return err
+	}
+	if err := requirePeerValues(cfg, "peer-suffix"); err != nil {
+		return err
+	}
+	installed, err := tls.Intermediate()
+	if err != nil {
+		return fmt.Errorf("the installed intermediate could not be read: %w\n    Remedy: proximo config unset intermediate", err)
+	}
+	if want := tls.MachineSubtree(machine, cfg.PeerSuffix); installed != nil && tls.IntermediateSubtree(installed) != want {
+		return fmt.Errorf("the installed intermediate is constrained to %s, not %s\n    Remedy: proximo config unset intermediate",
+			strings.Join(installed.PermittedDNSDomains, ", "), want)
+	}
+	// Before the save: a damaged machine key fails here.
+	csr, err := tls.MachineCSR(machine, cfg.PeerSuffix)
+	if err != nil {
+		return err
+	}
+	cfg.Machine, cfg.Address = machine, address
+	if err := savePeerConfig(cfg); err != nil {
+		return err
+	}
+	errOut := cmd.ErrOrStderr()
+	warnAddress(errOut, address)
+	reportSaved(errOut, "machine", machine, config.MachineRule)
+	reportSaved(errOut, "address", address, config.AddressRule)
+	_, err = cmd.OutOrStdout().Write(csr)
+	return err
 }
 
 func newConfigIntermediateCmd() *cobra.Command {
@@ -341,8 +401,7 @@ func savePeerConfig(cfg config.Config) error {
 	return docker.SyncPeer(cfg)
 }
 
-// savePeerValue persists one peer value and says what it stored, followed by
-// the rule a person has to apply when there is one.
+// savePeerValue persists one peer value and reports it.
 func savePeerValue(cmd *cobra.Command, name, value string, set func(*config.Config), rule string) error {
 	cfg, err := config.Load()
 	if err != nil {
@@ -352,12 +411,17 @@ func savePeerValue(cmd *cobra.Command, name, value string, set func(*config.Conf
 	if err := savePeerConfig(cfg); err != nil {
 		return err
 	}
-	out := cmd.OutOrStdout()
+	reportSaved(cmd.OutOrStdout(), name, value, rule)
+	return nil
+}
+
+// reportSaved says what was stored, followed by the rule a person has to apply
+// when there is one.
+func reportSaved(out io.Writer, name, value, rule string) {
 	fmt.Fprintf(out, "Saved %s: %s\n", name, value)
 	if rule != "" {
 		fmt.Fprintln(out, rule)
 	}
-	return nil
 }
 
 func newConfigCAPathCmd() *cobra.Command {

@@ -52,6 +52,28 @@ jobs:
       - name: Test
         run: go test ./... -count=1
 
+  # The only job that runs `proximo install`. It changes the runner's own
+  # resolver and trust store; the runner is thrown away, so nothing is undone.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7
+
+      - name: Install, start the demo, request it over HTTPS
+        run: make e2e
+
+      - name: proximo doctor
+        if: failure()
+        run: make doctor
+
+      - name: Stack container logs
+        if: failure()
+        run: |
+          docker ps -a
+          docker compose -p proximo logs --no-color
+
   # `goreleaser check` validates the schema only — it reports a bare, unescaped
   # `{{staged_path}}` as valid config. Rendering is the only thing that catches
   # a cask mistake, and without this job the first render is the release tag.

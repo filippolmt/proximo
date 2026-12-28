@@ -10,6 +10,7 @@ import (
 	"encoding/pem"
 	"errors"
 	"io"
+	"maps"
 	"math/big"
 	"net"
 	"os"
@@ -310,6 +311,166 @@ func TestConfigCSRNeedsTheMachineAndSuffix(t *testing.T) {
 	}
 	if _, err := runConfig(t, "csr"); err == nil || !strings.Contains(err.Error(), "Remedy: proximo config peer-suffix") {
 		t.Fatalf("err = %v, want a Remedy naming config peer-suffix", err)
+	}
+}
+
+// runConfigSplit is runConfig with stdout and stderr apart.
+func runConfigSplit(t *testing.T, args ...string) (stdout, stderr string, err error) {
+	t.Helper()
+	var out, errOut bytes.Buffer
+	cmd := newConfigCmd()
+	cmd.SilenceUsage = true
+	cmd.SetOut(&out)
+	cmd.SetErr(&errOut)
+	cmd.SetArgs(args)
+	err = cmd.Execute()
+	return out.String(), errOut.String(), err
+}
+
+// With a label and an address, config csr sets both, and stdout is still the
+// CSR alone: every confirmation and warning is on stderr.
+func TestConfigCSRSetsTheMachineAndAddress(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	interfaceAddrs = func() ([]net.Addr, error) { return nil, nil }
+	t.Cleanup(func() { interfaceAddrs = net.InterfaceAddrs })
+	if _, err := runConfig(t, "peer-suffix", "mesh.internal"); err != nil {
+		t.Fatal(err)
+	}
+	stdout, stderr, err := runConfigSplit(t, "csr", "Studio-01", "100.89.88.2")
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, rest := pem.Decode([]byte(stdout))
+	if block == nil || len(rest) != 0 || !strings.HasPrefix(stdout, "-----BEGIN CERTIFICATE REQUEST-----") {
+		t.Fatalf("stdout = %q, want the CSR alone", stdout)
+	}
+	if csr, err := x509.ParseCertificateRequest(block.Bytes); err != nil || csr.Subject.CommonName != "studio-01.mesh.internal" {
+		t.Errorf("CSR = %+v, %v; want one for studio-01.mesh.internal", csr, err)
+	}
+	for _, want := range []string{"Saved machine: studio-01", "not a person", "Saved address: 100.89.88.2", "own address on the mesh", "not held by any interface"} {
+		if !strings.Contains(stderr, want) {
+			t.Errorf("stderr = %q, want %q in it", stderr, want)
+		}
+	}
+	if cfg, err := config.Load(); err != nil || cfg.Machine != "studio-01" || cfg.Address != "100.89.88.2" || cfg.PeerSuffix != "mesh.internal" {
+		t.Errorf("config = %+v, %v", cfg, err)
+	}
+}
+
+// installIntermediate plays the custodian on a machine enrol configured.
+func installIntermediate(t *testing.T) (csr string) {
+	t.Helper()
+	rootPEM, rootKeyPEM, csrPEM := enrol(t)
+	intPEM, err := tls.SignIntermediate(rootPEM, rootKeyPEM, csrPEM, "studio-01", "mesh.internal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tls.InstallIntermediate(intPEM); err != nil {
+		t.Fatal(err)
+	}
+	return string(csrPEM)
+}
+
+// stateHome maps every file under the state home to its content.
+func stateHome(t *testing.T) map[string]string {
+	t.Helper()
+	files := map[string]string{}
+	home := filepath.Join(os.Getenv("HOME"), ".proximo")
+	err := filepath.WalkDir(home, func(p string, d os.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		data, err := os.ReadFile(p)
+		files[p] = string(data)
+		return err
+	})
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return files
+}
+
+// Run again with the same values — also the renewal path — it prints the same
+// bytes and touches nothing, the installed intermediate included.
+func TestConfigCSRAgainPrintsTheSameRequest(t *testing.T) {
+	want := installIntermediate(t)
+	var before map[string]string
+	for i := range 2 {
+		stdout, _, err := runConfigSplit(t, "csr", "studio-01", "100.89.88.2")
+		if err != nil || stdout != want {
+			t.Fatalf("run %d = %q, %v; want the CSR already signed", i, stdout, err)
+		}
+		if i == 0 {
+			before = stateHome(t)
+		} else if after := stateHome(t); !maps.Equal(before, after) {
+			t.Errorf("the state home changed: %v, then %v", before, after)
+		}
+	}
+	if subtree, ok := tls.IntermediateFor("studio-01", "mesh.internal"); !ok {
+		t.Errorf("the installed intermediate is for %q", subtree)
+	}
+}
+
+// Everything is judged before anything is saved: a refusal writes no value and
+// creates no machine key.
+func TestConfigCSRRefusalsChangeNothing(t *testing.T) {
+	suffixed := func(t *testing.T) {
+		t.Setenv("HOME", t.TempDir())
+		if _, err := runConfig(t, "peer-suffix", "mesh.internal"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, tc := range []struct {
+		name  string
+		setup func(*testing.T)
+		args  []string
+		want  string
+	}{
+		{"invalid label", suffixed, []string{"studio.01", "100.89.88.2"}, "invalid machine label"},
+		{"invalid address", suffixed, []string{"studio-01", "100.89.88"}, "invalid address"},
+		{"one argument", suffixed, []string{"studio-01"}, "Remedy: proximo config csr <label> <mesh-ip>"},
+		{"three arguments", suffixed, []string{"studio-01", "100.89.88.2", "x"}, "Remedy: proximo config csr <label> <mesh-ip>"},
+		{"no peer suffix", func(t *testing.T) { t.Setenv("HOME", t.TempDir()) },
+			[]string{"studio-01", "100.89.88.2"}, "Remedy: proximo config peer-suffix"},
+		{"intermediate for another label", func(t *testing.T) { installIntermediate(t) },
+			[]string{"studio-02", "100.89.88.2"}, "Remedy: proximo config unset intermediate"},
+		{"intermediate for another suffix", func(t *testing.T) {
+			installIntermediate(t)
+			if _, err := runConfig(t, "peer-suffix", "other.internal"); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"studio-01", "100.89.88.2"}, "Remedy: proximo config unset intermediate"},
+		{"unreadable intermediate", func(t *testing.T) {
+			installIntermediate(t)
+			if err := tls.InstallIntermediate([]byte("damaged")); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"studio-01", "100.89.88.2"}, "Remedy: proximo config unset intermediate"},
+		{"damaged machine key", func(t *testing.T) {
+			suffixed(t)
+			dir, err := tls.Dir()
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(filepath.Join(dir, "machine-key.pem"), []byte("damaged"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, []string{"studio-01", "100.89.88.2"}, ""},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			tc.setup(t)
+			before := stateHome(t)
+			stdout, _, err := runConfigSplit(t, append([]string{"csr"}, tc.args...)...)
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("err = %v, want %q", err, tc.want)
+			}
+			if stdout != "" {
+				t.Errorf("stdout = %q, want nothing", stdout)
+			}
+			if after := stateHome(t); !maps.Equal(before, after) {
+				t.Errorf("a refusal changed the state home: %v, then %v", before, after)
+			}
+		})
 	}
 }
 

@@ -80,9 +80,9 @@ refused for the DNS listener.
   it, and warns when that is an unspecified address.
 - **A shared request's client address is the relay's** in Traefik's access log.
 - **`doctor` gains `peer-relay`**, a TLS handshake on `<address>:443`. It inherits
-  the macOS limit of `peer-dns`: a machine that cannot reach its own mesh address
-  ([#144](https://github.com/filippolmt/proximo/issues/144)) fails it while
-  colleagues are served.
+  the limit of `peer-dns`: on a machine that cannot reach its own mesh address it is
+  skipped, on the same proof
+  ([ADR 0013](0013-proximo-answers-the-peer-subtree.md#consequences)).
 - **A peer name is served through the relay only.** On `127.0.0.1:443` Traefik
   answers 404 for it.
 - **The router a shared route got on `web`** for `proximo.redirect` was reached by

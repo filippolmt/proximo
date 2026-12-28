@@ -147,7 +147,7 @@ demo:
 demo-down:
 	docker compose -f $(DEMO_COMPOSE) down
 
-## e2e: install + start demo + open browser
+## e2e: install + start demo + check it over trusted HTTPS + open browser
 e2e: install
 	docker compose -f $(DEMO_COMPOSE) up -d
 	$(BIN) status
@@ -157,6 +157,15 @@ e2e: install
 	echo " $$got" | grep -q " $$want " \
 		|| { echo "FAIL: proximo_default is on '$$got', the stack declares '$$want'"; exit 1; }; \
 	echo "OK: proximo_default is on the declared $$want"
+	@# Plain curl on purpose: --resolve, -k or --cacert would bypass what install set up.
+	@echo "==> waiting for $(DEMO_URL) through the system resolver and trust store"
+	@end=$$(( $$(date +%s) + 30 )); \
+	until got=$$(curl -sS --max-time 5 -o /dev/null -w '%{http_code}' $(DEMO_URL) 2>&1) && [ "$$got" = 200 ]; do \
+		[ $$(date +%s) -lt $$end ] \
+			|| { echo "FAIL: $(DEMO_URL) gave no 200 with a valid certificate in 30s, last: $$got"; exit 1; }; \
+		sleep 1; \
+	done; \
+	echo "OK: $(DEMO_URL) answers 200 with a trusted certificate"
 	-$(OPEN) $(DEMO_URL)
 
 ## e2e-inspect: prove Inspection end to end (stack must be installed/up)

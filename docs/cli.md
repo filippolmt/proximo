@@ -27,7 +27,7 @@ proximo <command> [args]
 | [`config peer-suffix <suffix>`](#proximo-config-peer-suffix) | Set the suffix every peer name lives under | no | no |
 | [`config address <ip>`](#proximo-config-address) | Set the mesh address this machine's peer names answer with | no | no |
 | [`config team-root <path>`](#proximo-config-team-root) | Point proximo at the team root certificate | no | no |
-| [`config csr`](#proximo-config-csr) | Print this machine's CSR for its intermediate | no | no |
+| [`config csr [<label> <mesh-ip>]`](#proximo-config-csr) | Print this machine's CSR for its intermediate; with both arguments, set `machine` and `address` first | no | no |
 | [`config intermediate <file>`](#proximo-config-intermediate) | Install the intermediate signed from that CSR | no | no |
 | [`config mesh-remedy <command>`](#proximo-config-mesh-remedy) | Set the Remedy the `mesh` Check offers | no | no |
 | [`config unset <value>`](#proximo-config-unset) | Return a peer-sharing value to unconfigured | no | no |
@@ -566,8 +566,8 @@ configured a peer value ([constraint 9](sharing.md#constraints)).
 | --- | --- | --- | --- | --- |
 | `peer-intermediate` | The machine's intermediate is valid for at least 30 more days | — | no intermediate installed, or `machine` or `peer-suffix` unset | `proximo config csr` |
 | `peer-routes` | Every shared route is served on its peer names | `stack` | `machine` or `peer-suffix` unset | the `proximo config` command for the first missing value, else `docker inspect <container>` |
-| `peer-dns` | The proximo DNS server answers the Peer suffix | `stack` | `machine` or `peer-suffix` unset, or `address` unset or not IPv4 | `proximo up` |
-| `peer-relay` | Traefik answers TLS on the mesh address, through the peer relay | `stack` | `machine` or `peer-suffix` unset, or `address` unset or not IPv4 | `proximo up` |
+| `peer-dns` | The proximo DNS server answers the Peer suffix | `stack` | `machine` or `peer-suffix` unset, `address` unset or not IPv4, or the machine cannot reach its own mesh address | `proximo up` |
+| `peer-relay` | Traefik answers TLS on the mesh address, through the peer relay | `stack` | `machine` or `peer-suffix` unset, `address` unset or not IPv4, or the machine cannot reach its own mesh address | `proximo up` |
 | `mesh` | This machine's peer names resolve through the system resolver | `peer-dns` | only by inheritance from `peer-dns` | the configured `mesh-remedy`, else `scutil --dns` (macOS) / `resolvectl status` (Linux) |
 
 - **`peer-intermediate`** Fails under 30 days and when expired, so `doctor` exits
@@ -592,6 +592,17 @@ configured a peer value ([constraint 9](sharing.md#constraints)).
   question. Traefik listens on the loopback only, so this is the path a
   colleague's browser takes. Its Detail says whether the address is held, as
   `peer-dns`'s does.
+- **Both are Skipped on a machine that cannot reach its own mesh address**, as on
+  macOS with NetBird. They go from the host to that address, a path no colleague
+  takes, so there the environment cannot answer. proximo concludes it only when
+  the query timed out, an interface holds the address, and a TCP connection to the
+  same address on a port nobody holds (`1`) times out as well; one that is refused
+  means the machine reaches itself, and the failure is real. Before skipping it
+  asks Docker whether that service is running and published on `<address>`, and
+  fails with `proximo up` when it is not. The Detail gives the command that asks
+  from another machine on the mesh. Two limits: a service that is published but
+  wedged is skipped there, not failed, and a firewall that silently drops the
+  second connection could look the same.
 - **`mesh`** asks the **system** resolver for the same sentinel and requires the
   configured `<address>`. That one lookup walks the whole local chain: system
   resolver, the mesh's routing of the subtree, this machine's address on 5354,
@@ -602,8 +613,9 @@ configured a peer value ([constraint 9](sharing.md#constraints)).
 `peer-dns` and `mesh` are one answer, as `dns-server` and `dns-resolver` are:
 `peer-dns` failing means proximo does not answer on the mesh address; `peer-dns`
 passing and `mesh` failing means proximo answers and the mesh does not route the
-suffix to it. A publishing machine that is not itself a resolving peer fails
-`mesh` while others can reach it; that cause has a section of its own.
+suffix to it. `peer-dns` skipped skips `mesh` too. A publishing machine that is
+not itself a resolving peer fails `mesh` while others can reach it; that cause
+has a section of its own.
 
 `stack` never fails for a peer problem: neither peer service is one of the
 stack's core services. There is **no Check that a shared route is reachable**:
@@ -890,7 +902,9 @@ a dev container re-pinning names as projects start and stop, for one.
 
 All of the configuration below is persisted in `config.json` beside the TLD, has
 **no default**, and is set one value per subcommand, the way
-[`proximo config tld`](#proximo-config-tld) is. Partial configuration is a
+[`proximo config tld`](#proximo-config-tld) is;
+[`proximo config csr`](#proximo-config-csr) can set the machine label and the address
+together. Partial configuration is a
 legitimate state, not an error: `status` and `doctor` report what is missing.
 A value reaches the peer routes and peer certificates at once: a running stack's
 watcher picks it up at its next reconcile, with no `up`. The peer DNS service is
@@ -1010,7 +1024,8 @@ opens shared routes needs neither this nor `config peer-suffix`: `proximo trust
 ## proximo config csr
 
 ```sh
-proximo config csr > machine.csr
+proximo config csr > machine.csr                       # machine and peer-suffix already set
+proximo config csr <label> <mesh-ip> > machine.csr     # sets machine and address too
 ```
 
 Print the certificate signing request for this machine's intermediate on stdout.
@@ -1020,6 +1035,23 @@ machine has no key, so it gets a new one — the ceremony is the same as a first
 enrolment. The key never leaves the machine; the CSR is a public object, so any
 channel may carry it. See
 [the team root and the intermediates](sharing.md#the-team-root-and-the-intermediates).
+
+With a machine label and this machine's own address on the mesh, it does what
+[`config machine`](#proximo-config-machine) and
+[`config address`](#proximo-config-address) do, with their refusals, then prints the
+CSR. It takes both arguments or neither.
+
+- **Only the CSR goes to stdout.** The confirmations, the two rules and the warning
+  about an address no interface holds go to stderr.
+- **Everything is judged before anything is saved**: a refusal leaves `config.json`
+  as it was and creates no machine key.
+- **Refused with a Remedy** when the Peer suffix is not set, and when an installed
+  intermediate cannot be read or is for another machine label or Peer suffix (Remedy
+  `proximo config unset intermediate`).
+- **Run again with the same values**, it prints the same CSR and leaves the installed
+  intermediate alone. That is also the renewal path.
+- **The address is never proposed**: proximo cannot tell the mesh address from the
+  LAN address, and a wrong one would publish the peer relay on the LAN.
 
 ## proximo config intermediate
 

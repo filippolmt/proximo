@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/netip"
 	"os"
 	"path/filepath"
 	"slices"
@@ -292,5 +293,36 @@ func TestConvergeRemovesOnlyThePeerServicesTheFileDefines(t *testing.T) {
 	}
 	if len(c.cmds) == 0 || !slices.Equal(c.cmds[0], peerRemoveCmd([]string{peerDNSRole})) {
 		t.Errorf("first command %v, want %v", c.cmds, peerRemoveCmd([]string{peerDNSRole}))
+	}
+}
+
+// A peer service is up for a colleague when its container runs and Docker
+// publishes its port on the mesh address, nothing less.
+func TestPeerPublished(t *testing.T) {
+	peer := func(role string, state container.ContainerState, ip string, port uint16, proto string) container.Summary {
+		return container.Summary{Labels: map[string]string{RoleLabel: role}, State: state, Ports: []container.PortSummary{
+			{PrivatePort: port, Type: proto},
+			{IP: netip.MustParseAddr(ip), PublicPort: port, PrivatePort: port, Type: proto},
+		}}
+	}
+	for name, tc := range map[string]struct {
+		c    container.Summary
+		want bool
+	}{
+		"running and published": {peer("peer-dns", container.StateRunning, "100.89.88.2", 5354, "udp"), true},
+		"paused":                {peer("peer-dns", container.StatePaused, "100.89.88.2", 5354, "udp"), false},
+		"another address":       {peer("peer-dns", container.StateRunning, "100.89.88.3", 5354, "udp"), false},
+		"another port":          {peer("peer-dns", container.StateRunning, "100.89.88.2", 5353, "udp"), false},
+		"another protocol":      {peer("peer-dns", container.StateRunning, "100.89.88.2", 5354, "tcp"), false},
+		"another role":          {peer("peer-relay", container.StateRunning, "100.89.88.2", 5354, "udp"), false},
+		"not published": {container.Summary{Labels: map[string]string{RoleLabel: "peer-dns"}, State: container.StateRunning,
+			Ports: []container.PortSummary{{PrivatePort: 5354, Type: "udp"}}}, false},
+	} {
+		if got := peerPublished([]container.Summary{tc.c}, "peer-dns", "100.89.88.2", 5354, "udp"); got != tc.want {
+			t.Errorf("%s = %v, want %v", name, got, tc.want)
+		}
+	}
+	if peerPublished(nil, "peer-dns", "100.89.88.2", 5354, "udp") {
+		t.Error("no container counts as published")
 	}
 }

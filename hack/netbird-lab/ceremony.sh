@@ -21,10 +21,8 @@ cd "$lab"
 "$team_ca" root "$suffix"
 
 proximo config peer-suffix "$suffix"
-proximo config machine "$machine"
-proximo config address "$address"
 proximo config team-root "$lab/team-root.crt"
-proximo config csr > machine.csr
+proximo config csr "$machine" "$address" > machine.csr
 "$team_ca" sign "$suffix" "$machine" team-root.crt team-root.key machine.csr > intermediate.crt
 proximo config intermediate "$lab/intermediate.crt"
 rm -f team-root.key
@@ -35,6 +33,7 @@ proximo doctor || true
 
 cat <<EOF
 
-Done. peer-dns must pass before the nameserver group is created; mesh fails
+Done. peer-dns must pass before the nameserver group is created, or, where it
+is skipped, the dig it prints must answer from another machine; mesh does not pass
 until then. Copy $lab/team-root.crt to the colleague's machine.
 EOF
