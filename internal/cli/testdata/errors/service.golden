@@ -1,0 +1,43 @@
+$ proximo errors --since 2026-08-31T13:50:00Z --service worker
+14:05:09  i-new  shop/worker  exited 137 (OOM-killed)
+  container shop-worker-1
+  transcript of shop-worker-1:
+      worker ready
+      out of memory
+      whole transcript — `proximo errors transcript i-new`
+
+A transcript is the application's own output, quoted with no redaction: it may carry credentials or personal data. Check before pasting it anywhere.
+What proximo can see of shop-worker-1 right now: running for <age>, restarted 2 times, and it last wrote <age> ago.
+$ proximo errors --since 2026-08-31T13:50:00Z --service worker --json
+{
+  "exchanges": null,
+  "incidents": [
+    {
+      "id": "i-new",
+      "at": "2026-08-31T14:05:09Z",
+      "service": "shop/worker",
+      "container": "shop-worker-1",
+      "kind": "exited",
+      "exit_code": 137,
+      "oom": true
+    }
+  ],
+  "transcripts": {
+    "i-new": {
+      "container": "shop-worker-1",
+      "replicas": 1,
+      "head": [
+        "worker ready",
+        "out of memory"
+      ]
+    }
+  },
+  "readings": [
+    {
+      "container": "shop-worker-1",
+      "since": "2026-08-31T13:00:00Z",
+      "restarts": 2,
+      "last_wrote": "2026-08-31T14:05:08Z"
+    }
+  ]
+}

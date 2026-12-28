@@ -1,0 +1,4 @@
+$ proximo errors --since 2026-08-31T13:50:00Z --service web
+error: --service web is claimed by more than one project: blog/web, shop/web. Ask for the qualified name — it is the one a listing prints, and the one a paste of it will find
+$ proximo errors --since 2026-08-31T13:50:00Z --service web --json
+error: --service web is claimed by more than one project: blog/web, shop/web. Ask for the qualified name — it is the one a listing prints, and the one a paste of it will find

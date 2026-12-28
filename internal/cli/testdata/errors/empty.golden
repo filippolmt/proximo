@@ -1,0 +1,8 @@
+$ proximo errors --since 2026-08-31T13:50:00Z
+Nothing went wrong in this window: no failing Exchange, and no Incident. Widen it with --since, or use --all to see the clean Exchanges too.
+$ proximo errors --since 2026-08-31T13:50:00Z --json
+{
+  "exchanges": [],
+  "incidents": [],
+  "transcripts": {}
+}

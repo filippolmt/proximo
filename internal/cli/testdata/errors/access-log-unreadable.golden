@@ -1,0 +1,4 @@
+$ proximo errors --since 2026-08-31T13:50:00Z
+error: reading Traefik's log: Error response from daemon: {"message":"configured logging driver does not support reading"}
+$ proximo errors --since 2026-08-31T13:50:00Z --json
+error: reading Traefik's log: Error response from daemon: {"message":"configured logging driver does not support reading"}

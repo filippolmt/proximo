@@ -1,0 +1,21 @@
+$ proximo errors --since 2026-08-31T13:50:00Z --host web.test --service shop/importer
+⚠ web.test is claimed by more than one container. Ask on the qualified host instead — it is the name a collision cannot move — and see `proximo status`.
+⚠ This stack records no access log, so no route produces an Exchange. That is why this is empty — version skew, not an absence of errors. Run `proximo update` (`proximo doctor` reports it as a failed Check too).
+1 Exchange(s) arrived on web.studio-01.mesh.internal, its peer name, and are not listed: --host is an exact match. `proximo errors --service shop/web`, without --host, includes them.
+⚠ No Incident, and the watcher restarted <age> ago — the Incidents it held were in memory only. Anything the runtime declared before that is gone.
+No container of shop/importer is running, so there is no reading to take: the present tense has no answer, and whether the runtime declared anything on the way out is whatever the listing shows.
+Nothing for shop/importer in this window: no Exchange it served, and no Incident the runtime declared about it.
+Widen the window with --since. A container that is alive and stuck declares no Incident, so an empty listing means proximo saw nothing happen — not that nothing is wrong.
+$ proximo errors --since 2026-08-31T13:50:00Z --host web.test --service shop/importer --json
+{
+  "exchanges": null,
+  "incidents": [],
+  "transcripts": {},
+  "notes": [
+    "⚠ web.test is claimed by more than one container. Ask on the qualified host instead — it is the name a collision cannot move — and see `proximo status`.",
+    "⚠ This stack records no access log, so no route produces an Exchange. That is why this is empty — version skew, not an absence of errors. Run `proximo update` (`proximo doctor` reports it as a failed Check too).",
+    "1 Exchange(s) arrived on web.studio-01.mesh.internal, its peer name, and are not listed: --host is an exact match. `proximo errors --service shop/web`, without --host, includes them.",
+    "⚠ No Incident, and the watcher restarted <age> ago — the Incidents it held were in memory only. Anything the runtime declared before that is gone.",
+    "No container of shop/importer is running, so there is no reading to take: the present tense has no answer, and whether the runtime declared anything on the way out is whatever the listing shows."
+  ]
+}

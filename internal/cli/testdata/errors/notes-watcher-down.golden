@@ -1,0 +1,19 @@
+$ proximo errors --since 2026-08-31T13:50:00Z --host web.test
+⚠ web.test is claimed by more than one container. Ask on the qualified host instead — it is the name a collision cannot move — and see `proximo status`.
+⚠ This stack records no access log, so no route produces an Exchange. That is why this is empty — version skew, not an absence of errors. Run `proximo update` (`proximo doctor` reports it as a failed Check too).
+1 Exchange(s) arrived on web.studio-01.mesh.internal, its peer name, and are not listed: --host is an exact match. `proximo errors --service shop/web`, without --host, includes them.
+⚠ This stack records no Incident, so nothing here can say whether a container exited, restarted or was OOM-killed — version skew, not an absence of Incidents. Run `proximo update` (`proximo doctor` reports it as a failed Check too).
+No Exchange for web.test in this window. Either nothing called it, or the name does not resolve here at all — `proximo doctor` tells those apart.
+Widen the window with --since, or provoke a request: `curl -sS https://web.test/`.
+$ proximo errors --since 2026-08-31T13:50:00Z --host web.test --json
+{
+  "exchanges": [],
+  "incidents": [],
+  "transcripts": {},
+  "notes": [
+    "⚠ web.test is claimed by more than one container. Ask on the qualified host instead — it is the name a collision cannot move — and see `proximo status`.",
+    "⚠ This stack records no access log, so no route produces an Exchange. That is why this is empty — version skew, not an absence of errors. Run `proximo update` (`proximo doctor` reports it as a failed Check too).",
+    "1 Exchange(s) arrived on web.studio-01.mesh.internal, its peer name, and are not listed: --host is an exact match. `proximo errors --service shop/web`, without --host, includes them.",
+    "⚠ This stack records no Incident, so nothing here can say whether a container exited, restarted or was OOM-killed — version skew, not an absence of Incidents. Run `proximo update` (`proximo doctor` reports it as a failed Check too)."
+  ]
+}

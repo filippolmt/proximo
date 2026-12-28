@@ -1,0 +1,13 @@
+$ proximo errors --since 2026-08-31T13:50:00Z --service shop/importer
+No container of shop/importer is running, so there is no reading to take: the present tense has no answer, and whether the runtime declared anything on the way out is whatever the listing shows.
+Nothing for shop/importer in this window: no Exchange it served, and no Incident the runtime declared about it.
+Widen the window with --since. A container that is alive and stuck declares no Incident, so an empty listing means proximo saw nothing happen — not that nothing is wrong.
+$ proximo errors --since 2026-08-31T13:50:00Z --service shop/importer --json
+{
+  "exchanges": null,
+  "incidents": [],
+  "transcripts": {},
+  "notes": [
+    "No container of shop/importer is running, so there is no reading to take: the present tense has no answer, and whether the runtime declared anything on the way out is whatever the listing shows."
+  ]
+}

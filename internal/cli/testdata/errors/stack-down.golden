@@ -1,0 +1,4 @@
+$ proximo errors --since 2026-08-31T13:50:00Z
+error: the stack's Traefik is not running, so no Access record can be read — run `proximo up` (`proximo doctor` reports which stack services are missing)
+$ proximo errors --since 2026-08-31T13:50:00Z --json
+error: the stack's Traefik is not running, so no Access record can be read — run `proximo up` (`proximo doctor` reports which stack services are missing)

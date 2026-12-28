@@ -1,0 +1,99 @@
+$ proximo errors --since 2026-08-31T13:50:00Z --service shop/web
+14:06:00  i-web  shop/web  stopped being healthy
+  container shop-web-1
+  transcript of shop-web-1:
+      upstream reset
+      GET /health
+      panic: nil cart
+      whole transcript — `proximo errors transcript i-web`
+
+14:05:00  a04caa21a8a65ff7  POST /checkout  →  500  2.0s
+  (no client report — the failure is the backend's)
+  transcript of shop-web-1:
+      GET /health
+      panic: nil cart
+      1 other request(s) overlapped this one on shop-web-1 — these lines are the window, not this request
+      whole transcript — `proximo errors transcript a04caa21a8a65ff7`
+
+14:03:00  062238d2437f839f  GET /cart  →  502  40ms  web.studio-01.mesh.internal
+  (no client report — the failure is the backend's)
+  transcript of shop-web-1:
+      upstream reset
+      whole transcript — `proximo errors transcript 062238d2437f839f`
+
+A transcript is the application's own output, quoted with no redaction: it may carry credentials or personal data. Check before pasting it anywhere.
+What proximo can see of shop-web-1 right now: running for <age>, restarted 2 times, and it last wrote <age> ago.
+$ proximo errors --since 2026-08-31T13:50:00Z --service shop/web --json
+{
+  "exchanges": [
+    {
+      "id": "a04caa21a8a65ff7",
+      "at": "2026-08-31T14:05:00Z",
+      "host": "web.test",
+      "method": "POST",
+      "path": "/checkout",
+      "status": 500,
+      "duration_ns": 2000000000,
+      "bytes": 0,
+      "backend": "shop-web-1:8080",
+      "has_snapshot": false
+    },
+    {
+      "id": "062238d2437f839f",
+      "at": "2026-08-31T14:03:00Z",
+      "host": "web.studio-01.mesh.internal",
+      "method": "GET",
+      "path": "/cart",
+      "status": 502,
+      "duration_ns": 40000000,
+      "bytes": 0,
+      "backend": "shop-web-1:8080",
+      "has_snapshot": false,
+      "peer": true
+    }
+  ],
+  "incidents": [
+    {
+      "id": "i-web",
+      "at": "2026-08-31T14:06:00Z",
+      "service": "shop/web",
+      "container": "shop-web-1",
+      "kind": "unhealthy"
+    }
+  ],
+  "transcripts": {
+    "062238d2437f839f": {
+      "container": "shop-web-1",
+      "replicas": 1,
+      "head": [
+        "upstream reset"
+      ]
+    },
+    "a04caa21a8a65ff7": {
+      "container": "shop-web-1",
+      "replicas": 1,
+      "head": [
+        "GET /health",
+        "panic: nil cart"
+      ],
+      "overlap": 1
+    },
+    "i-web": {
+      "container": "shop-web-1",
+      "replicas": 1,
+      "head": [
+        "upstream reset",
+        "GET /health",
+        "panic: nil cart"
+      ]
+    }
+  },
+  "readings": [
+    {
+      "container": "shop-web-1",
+      "since": "2026-08-31T13:00:00Z",
+      "restarts": 2,
+      "last_wrote": "2026-08-31T14:05:02Z"
+    }
+  ]
+}

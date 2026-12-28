@@ -1,0 +1,8 @@
+$ proximo errors --since 2026-08-31T13:50:00Z --all
+No Exchanges recorded. Provoke a request — `curl -sS https://<host>.test/` — or load a page in the browser.
+$ proximo errors --since 2026-08-31T13:50:00Z --all --json
+{
+  "exchanges": [],
+  "incidents": [],
+  "transcripts": {}
+}
