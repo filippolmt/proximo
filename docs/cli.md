@@ -366,8 +366,9 @@ web            https://app.test  + app.shop.test            ⚠ proximo.share is
   the `config` subcommands, so `proximo config <word>` is findable directly.
   Joined with commas and a final "and": `(machine, address and intermediate are
   not configured)`; one alone reads `(machine is not configured)`. It is a fact,
-  not a Remedy: the cell prints no command, and
-  [`peer-routes`](#the-peer-checks) has it. An **expired** intermediate is not a missing value —
+  not a Remedy: the cell prints no command.
+  [`peer-routes`](#the-peer-checks) has it once `machine` and `peer-suffix` are
+  set; while either is missing that Check is Skipped, with no Remedy. An **expired** intermediate is not a missing value —
   the cell is unaffected and `doctor` reports it. `mesh-remedy` is never a cause.
 - **Shared and served, `address` missing**: the peer names, then
   `⚠ these names do not resolve (address is not configured)`. Traefik answers on

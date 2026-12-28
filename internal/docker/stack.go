@@ -438,10 +438,11 @@ func convergeCore(c Composer, tld, certDir string, opts ConvergeOpts) (string, e
 	if _, err := config.NormalizeSubnet(cfg.Subnet); err != nil {
 		return "", fmt.Errorf("config.json: %w\nRemedy: proximo config subnet <cidr>", err)
 	}
+	peerServices := ReadSharing(cfg).HasPeerServices()
 	// A value unset since the last converge leaves peer services that only the
 	// previous Compose file still describes: remove them before that file is
 	// rewritten. A machine that never configured them runs nothing here.
-	if stack, err := StackDir(); err == nil && !ReadSharing(cfg).HasPeerServices() {
+	if stack, err := StackDir(); err == nil && !peerServices {
 		if roles := composePeerRoles(stack); len(roles) > 0 {
 			if err := c.Compose(stack, peerRemoveCmd(roles)...); err != nil {
 				fmt.Fprintf(os.Stderr, "⚠ %s: could not remove the peer services: %v\n", strings.Join(roles, ", "), err)
@@ -470,12 +471,12 @@ func convergeCore(c Composer, tld, certDir string, opts ConvergeOpts) (string, e
 	}
 	if wasEverywhere {
 		note := "traefik: now listening on 127.0.0.1 only; routes are no longer reachable from other hosts"
-		if ReadSharing(cfg).HasPeerServices() {
+		if peerServices {
 			note += " (shared routes still are, on the mesh address)"
 		}
 		fmt.Fprintln(os.Stderr, note)
 	}
-	if ReadSharing(cfg).HasPeerServices() {
+	if peerServices {
 		startPeerServices(c, dir, tld, cfg)
 	}
 	// The down took the observability profile with it; its env files and hub

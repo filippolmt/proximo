@@ -27,8 +27,8 @@ const (
 	SharingResolvable
 )
 
-// Sharing is the one answer to "is sharing on". Every reader of the
-// peer-sharing values starts here and asks its own question of it.
+// Sharing is the one answer to "is sharing on". Every reader that needs to know
+// starts here and asks its own question of it.
 type Sharing struct {
 	State SharingState
 	// Names is what peer names derive from: the zero value when not configured.
@@ -108,7 +108,8 @@ func (s Sharing) MissingNote() string {
 }
 
 // PeerValueCommand is the command that supplies a missing value. For the
-// Intermediate that is the CSR, the first step of getting one.
+// Intermediate that is the CSR, the first step of getting one. A word that is
+// not in Missing's vocabulary has none: "".
 func PeerValueCommand(value string) string {
 	switch value {
 	case "machine":
@@ -119,6 +120,8 @@ func PeerValueCommand(value string) string {
 		return "proximo config address <ip>"
 	case "team-root":
 		return "proximo config team-root <path>"
+	case "intermediate":
+		return "proximo config csr"
 	}
-	return "proximo config csr"
+	return ""
 }

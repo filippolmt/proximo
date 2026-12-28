@@ -1,11 +1,63 @@
 package cli
 
 import (
+	"bytes"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/netip"
+	"strings"
 	"testing"
 
 	"github.com/filippolmt/proximo/internal/docker"
+	"github.com/filippolmt/proximo/internal/tls"
 )
+
+// The table and --json list peer names from the served state on, address or not,
+// and neither does below it.
+func TestStatusListsPeerNamesOnlyWhenServed(t *testing.T) {
+	rootPEM, rootKeyPEM, csr := enrol(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Api-Version", "1.52")
+		w.Header().Set("Content-Type", "application/json")
+		if strings.HasSuffix(r.URL.Path, "/containers/json") {
+			_, _ = io.WriteString(w, `[{"Id":"traefik","Names":["/proximo-traefik-1"],"Labels":{"`+docker.RoleLabel+`":"traefik"}},
+				{"Id":"api","Names":["/api"],"Labels":{"proximo.hosts":"api.test","proximo.port":"80","proximo.share":"true"},
+				"NetworkSettings":{"Networks":{"api_default":{"NetworkID":"net","IPAddress":"172.20.0.2"}}}}]`)
+		}
+	}))
+	defer srv.Close()
+	t.Setenv("DOCKER_HOST", "tcp://"+srv.Listener.Addr().String())
+
+	check := func(state string, want bool) {
+		t.Helper()
+		for _, args := range [][]string{{}, {"--json"}} {
+			var out bytes.Buffer
+			cmd := newStatusCmd()
+			cmd.SetOut(&out)
+			cmd.SetArgs(args)
+			if err := cmd.ExecuteContext(t.Context()); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(out.String(), "api.test") {
+				t.Fatalf("%s: status %v does not list the route:\n%s", state, args, &out)
+			}
+			if got := strings.Contains(out.String(), "api.studio-01.mesh.internal"); got != want {
+				t.Errorf("%s: status %v lists the peer name = %v, want %v:\n%s", state, args, got, want, &out)
+			}
+		}
+	}
+
+	check("names known", false)
+	intPEM, err := tls.SignIntermediate(rootPEM, rootKeyPEM, csr, "studio-01", "mesh.internal")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := tls.InstallIntermediate(intPEM); err != nil {
+		t.Fatal(err)
+	}
+	check("served, no address", true)
+}
 
 func TestPeerCell(t *testing.T) {
 	served := docker.Route{Share: true, Peer: "api.studio-01.mesh.internal", PeerQualified: "api.shop.studio-01.mesh.internal"}

@@ -133,8 +133,9 @@ func peerChecks(env Env) []Check {
 						containers = append(containers, r.Container)
 					}
 				}
-				// The missing value comes before a label mistake: until it is set,
-				// no shared route is served at all.
+				// A missing value comes before a label mistake: no shared route is
+				// served at all. The first one can be the address, which alone would
+				// not stop a route from being served.
 				if sharing := sharingOf(env); shared > 0 && sharing.State < docker.SharingServed {
 					unserved := fmt.Sprintf("%d shared route(s) not served: %s", shared, sharing.MissingNote())
 					return Failed(docker.PeerValueCommand(sharing.Missing[0]), "%s", strings.Join(append([]string{unserved}, faults...), "; "))

@@ -241,8 +241,8 @@ Every part of it is inert on a machine that has not opted in.
 ### The sharing states
 
 One module turns the configuration and the installed intermediate into one state
-(`internal/docker/sharing.go`); every reader of the peer-sharing values asks it,
-so a partly configured machine gets one answer. The states are ordered:
+(`internal/docker/sharing.go`); every reader that needs to know whether sharing
+is on asks it, so a partly configured machine gets one answer. The states are ordered:
 
 | State | Needs, besides the state above | Who asks for it |
 | --- | --- | --- |
@@ -388,7 +388,7 @@ With `proximo.redirect` it gets the same redirect on `web`.
 | `internal/config/` | Persisted config (TLD, the peer-sharing values and their validation), per-user paths. |
 | `internal/dns/` | The wildcard DNS server + host-resolver wiring. |
 | `internal/tls/` | Local CA, leaf issuance, system + NSS trust; the team root as a second anchor, the machine key, its CSR and its intermediate (`intermediate.go`, `peer.go`). |
-| `internal/docker/` | Embedded stack (`assets/`), `compose` driver, the watcher, the route plan it shares with `proximo status` (`plan.go`), what a container's labels declare (`labels.go`), the dynamic directory Traefik reads (`dynamic.go`), the native rules Traefik serves for a container and their blocking (`native.go`) and their validity (`rule.go`), the Incident store and its loopback read API. |
+| `internal/docker/` | Embedded stack (`assets/`), `compose` driver, the watcher, the route plan it shares with `proximo status` (`plan.go`), the [sharing states](#the-sharing-states) (`sharing.go`), what a container's labels declare (`labels.go`), the dynamic directory Traefik reads (`dynamic.go`), the native rules Traefik serves for a container and their blocking (`native.go`) and their validity (`rule.go`), the Incident store and its loopback read API. |
 | `internal/observability/` | Opt-in observability: generated hub secret + env files, Beszel hub-client bootstrap. |
 | `internal/platform/` | OS / package-manager detection, privileged host ops. |
 | `internal/checks/` | The Check registry, the Report, and the host readings behind them (`proximo doctor`, and the pre-install subset `install`/`up` gate on). |
