@@ -10,6 +10,7 @@ set -eu
 repo=$(cd "$(dirname "$0")/../.." && pwd)
 bin=$repo/$1
 run=proximo-e2e-peer-$$
+dind_image=docker:29-dind curl_image=curlimages/curl:latest
 machine=$run-machine colleague=$run-colleague localhost=$run-localhost
 peer=studio-01.mesh.internal
 # Outside the default, so the second pass runs on a Stack network that moved.
@@ -35,12 +36,12 @@ docker network create "$run" >/dev/null
 # The volume: containerd's image store cannot unpack overlay over overlay.
 docker run -d --privileged --name "$machine" --network "$run" \
 	-e DOCKER_TLS_CERTDIR= -v /var/lib/containerd -v "$repo":"$repo":ro \
-	"${DIND_IMAGE:-docker:29-dind}" >/dev/null
+	"$dind_image" >/dev/null
 docker run -d --name "$colleague" --network "$run" --entrypoint sleep \
-	"${CURL_IMAGE:-curlimages/curl:latest}" infinity >/dev/null
+	"$curl_image" infinity >/dev/null
 # The sharing machine's own loopback, where Traefik listens.
 docker run -d --name "$localhost" --network "container:$machine" --entrypoint sleep \
-	"${CURL_IMAGE:-curlimages/curl:latest}" infinity >/dev/null
+	"$curl_image" infinity >/dev/null
 address=$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}}{{end}}' "$machine")
 i=0
 until on docker info >/dev/null 2>&1; do
