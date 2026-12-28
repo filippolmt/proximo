@@ -425,8 +425,9 @@ func (d *dynamicDir) removeStaleCerts(active map[string]bool) {
 			continue
 		}
 		pair := d.leafPair(safe)
-		_ = os.Remove(pair.crt)
+		// The key first: this sweep finds a pair by its certificate.
 		_ = os.Remove(pair.key)
+		_ = os.Remove(pair.crt)
 		delete(d.lastHosts, safe)
 		log.Printf("proximo watcher: removed certificate for %s", safe)
 	}
@@ -443,8 +444,8 @@ func (d *dynamicDir) removeStalePeerLeaves(active map[string]bool) {
 			continue
 		}
 		pair := d.peerPair(safe)
-		_ = os.Remove(pair.crt)
 		_ = os.Remove(pair.key)
+		_ = os.Remove(pair.crt)
 		delete(d.lastHosts, "peer:"+safe)
 		log.Printf("proximo watcher: removed peer certificate for %s", safe)
 	}
