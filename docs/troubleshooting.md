@@ -829,8 +829,17 @@ route, which is never shared. `docker inspect <container>` shows the labels; dro
 
 `peer-dns` or `peer-relay` failed. The peer DNS service is not answering on
 `<address>:5354`, or the [peer relay](architecture.md#the-peer-relay) does not
-complete a TLS handshake on `<address>:443`. The causes are the same for both:
+complete a TLS handshake on `<address>:443`. The first cause concerns only
+`peer-relay`, the others both:
 
+- **Docker Desktop on macOS refuses port 443 on the mesh address**: `peer-dns`
+  runs, `peer-relay` stays `created`, and `proximo up` prints
+  `Cannot bind privileged port 443 on <address>`. In Docker Desktop, turn on
+  **Settings > Advanced > Allow privileged port forwarding to external machines**;
+  the watcher then starts the relay within 30 seconds. The setting covers every
+  container: one that publishes a port below 1024 on all interfaces may become
+  reachable from the LAN. proximo publishes only on the loopback and the mesh
+  address.
 - **The address is held by no interface** (the Detail says so): the mesh client
   was down when the service last tried to start. The watcher retries on its own
   once the address appears; `proximo up` retries now.
