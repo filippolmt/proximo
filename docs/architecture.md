@@ -373,6 +373,27 @@ is on asks it, so a partly configured machine gets one answer. The states are or
 The state also lists the missing values. The peer DNS service and the peer relay
 cut across it: they need the names and a usable address, and no certificate.
 
+A [gateway](#gateway-names) is not a state: its names need a machine label and a
+Gateway suffix, and nothing of the above.
+
+### Gateway names
+
+*[ADR 0015](adr/0015-a-shared-route-answers-on-a-gateway-name.md).*
+
+A shared route's gateway names join two routers. On the peer entrypoint they are
+what the team's gateway asks for, through the peer relay; on `websecure`, with SANs
+on the local CA's leaf, they are what this machine's own browser asks for. A
+machine with a gateway and no Peer suffix runs the relay without the peer DNS
+service, and its `peer.json` carries the names alone.
+
+On this machine the names resolve to the loopback. The `dns` service is told how
+they end (`PROXIMO_GATEWAY_TAIL`) and answers them like the TLD; the CLI writes one
+host resolver entry per exact name (`internal/dns/gateway.go`), marked as
+proximo's, because the watcher runs in a container and cannot. Names are added by
+`up` and `install`. One whose container stopped is kept, so a restart asks for no
+password; all go when the machine label or the suffix changes, at the next `up`,
+and at `uninstall`.
+
 ### The peer DNS service
 
 *[Constraints](sharing.md#constraints) 6, 9. [ADR 0013](adr/0013-proximo-answers-the-peer-subtree.md).*

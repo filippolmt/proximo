@@ -29,6 +29,7 @@ func newConfigCmd() *cobra.Command {
 	cmd.AddCommand(newConfigInventoryDirCmd())
 	cmd.AddCommand(newConfigMachineCmd())
 	cmd.AddCommand(newConfigPeerSuffixCmd())
+	cmd.AddCommand(newConfigGatewaySuffixCmd())
 	cmd.AddCommand(newConfigAddressCmd())
 	cmd.AddCommand(newConfigTeamRootCmd())
 	cmd.AddCommand(newConfigMeshRemedyCmd())
@@ -86,6 +87,28 @@ func newConfigPeerSuffixCmd() *cobra.Command {
 			}
 			warnIntermediate(cmd, cfg.Machine, s)
 			return savePeerValue(cmd, "peer-suffix", s, func(c *config.Config) { c.PeerSuffix = s }, "")
+		},
+	}
+}
+
+func newConfigGatewaySuffixCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "gateway-suffix <suffix>",
+		Short: "Set the suffix the team's gateway serves shared routes under",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			s, err := config.NormalizeGatewaySuffix(args[0])
+			if err != nil {
+				return err
+			}
+			cfg, err := config.Peek()
+			if err != nil {
+				return err
+			}
+			if strings.HasSuffix("."+s, "."+cfg.TLD) {
+				return fmt.Errorf("invalid gateway suffix %q: proximo answers every name under .%s on this machine, so none under it would reach the gateway", s, cfg.TLD)
+			}
+			return savePeerValue(cmd, "gateway-suffix", s, func(c *config.Config) { c.GatewaySuffix = s }, config.GatewayRule)
 		},
 	}
 }
@@ -338,16 +361,17 @@ func newConfigIntermediateCmd() *cobra.Command {
 // what was trusted — and the machine key is never removed: it is the one thing
 // a new intermediate must match.
 var unsetters = map[string]func(*config.Config){
-	"machine":     func(c *config.Config) { c.Machine = "" },
-	"peer-suffix": func(c *config.Config) { c.PeerSuffix = "" },
-	"address":     func(c *config.Config) { c.Address = "" },
-	"team-root":   func(c *config.Config) { c.TeamRoot = "" },
-	"mesh-remedy": func(c *config.Config) { c.MeshRemedy = "" },
+	"machine":        func(c *config.Config) { c.Machine = "" },
+	"peer-suffix":    func(c *config.Config) { c.PeerSuffix = "" },
+	"gateway-suffix": func(c *config.Config) { c.GatewaySuffix = "" },
+	"address":        func(c *config.Config) { c.Address = "" },
+	"team-root":      func(c *config.Config) { c.TeamRoot = "" },
+	"mesh-remedy":    func(c *config.Config) { c.MeshRemedy = "" },
 }
 
 func newConfigUnsetCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "unset <machine|peer-suffix|address|team-root|intermediate|mesh-remedy>",
+		Use:   "unset <machine|peer-suffix|gateway-suffix|address|team-root|intermediate|mesh-remedy>",
 		Short: "Return a peer-sharing value to its unconfigured state",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -367,7 +391,7 @@ func newConfigUnsetCmd() *cobra.Command {
 					return err
 				}
 			default:
-				return fmt.Errorf("%q is not a peer-sharing value: machine, peer-suffix, address, team-root, intermediate or mesh-remedy", name)
+				return fmt.Errorf("%q is not a peer-sharing value: machine, peer-suffix, gateway-suffix, address, team-root, intermediate or mesh-remedy", name)
 			}
 			if err := docker.SyncPeer(cfg); err != nil {
 				return err

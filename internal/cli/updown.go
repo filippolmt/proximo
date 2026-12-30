@@ -29,7 +29,7 @@ func newUpCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "up",
-		Short: "Start the proximo stack (no host-config changes)",
+		Short: "Start the proximo stack (no host-config changes but the resolver of gateway names)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := config.Load()
@@ -41,11 +41,16 @@ func newUpCmd() *cobra.Command {
 			}
 			opts := docker.ConvergeOpts{Image: image}
 			if withObs {
-				return upObservability(cmd, cfg.TLD, opts)
+				if err := upObservability(cmd, cfg.TLD, opts); err != nil {
+					return err
+				}
+				syncGatewayNames(cmd.Context(), cfg)
+				return nil
 			}
 			if err := docker.Converge(cmd.OutOrStdout(), cfg.TLD, opts); err != nil {
 				return err
 			}
+			syncGatewayNames(cmd.Context(), cfg)
 			refreshSkills(cmd.OutOrStdout())
 			fmt.Fprintln(cmd.OutOrStdout(), "Proximo stack started.")
 			return nil

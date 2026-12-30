@@ -61,6 +61,7 @@ type Route struct {
 	ShareOutside  bool // a shared row whose host lies outside the TLD, so it has no peer name
 	Peer          string
 	PeerQualified string
+	Gateway       string // the gateway name the row's Host answers on, set like Peer
 }
 
 // RowKind is what a status row says about its Host. It is derived in one place
@@ -187,11 +188,17 @@ func observedRoutes(cs []container.Summary) []Route {
 func servedRoutes(resolved routeResolution, tld string, peer PeerNames) []Route {
 	// peerName is "" whenever the route is not served on its peer names.
 	peerName := func(rc routedContainer, h string) string {
-		if !rc.share || peer == (PeerNames{}) || h == "" {
+		if !rc.share || h == "" {
 			return ""
 		}
 		n, _ := peer.Name(h, tld)
 		return n
+	}
+	gatewayName := func(rc routedContainer, h string) string {
+		if n, ok := peer.GatewayName(h, tld); ok && slices.Contains(rc.gateway, n) {
+			return n
+		}
+		return ""
 	}
 	var routes []Route
 	for _, c := range resolved.collisions {
@@ -231,7 +238,7 @@ func servedRoutes(resolved routeResolution, tld string, peer PeerNames) []Route 
 				continue
 			}
 			routes = append(routes, Route{Container: rc.name, Host: host, Qualified: qualified, Path: rc.path, URL: "https://" + host + rc.path, Middlewares: rc.mw.active(), Backends: backends, Inspect: rc.inspect, InspectNote: rc.inspectNote,
-				Share: rc.share, ShareOutside: rc.share && !strings.HasSuffix(host, "."+tld), Peer: peerName(rc, host), PeerQualified: peerName(rc, qualified)})
+				Share: rc.share, ShareOutside: rc.share && !strings.HasSuffix(host, "."+tld), Peer: peerName(rc, host), PeerQualified: peerName(rc, qualified), Gateway: gatewayName(rc, host)})
 		}
 	}
 	return routes
@@ -454,3 +461,14 @@ func accessLogConfigured(mounts []container.MountPoint, read func(string) ([]byt
 // edited `accessLog: {}` that turns it off again. Parse the YAML properly if the
 // stack ever mounts a config proximo did not write.
 var accessLogRe = regexp.MustCompile(`(?m)^accessLog:`)
+
+// GatewayNames lists the gateway names the rows answer on, each once.
+func GatewayNames(routes []Route) []string {
+	var names []string
+	for _, r := range routes {
+		if r.Gateway != "" && !slices.Contains(names, r.Gateway) {
+			names = append(names, r.Gateway)
+		}
+	}
+	return names
+}

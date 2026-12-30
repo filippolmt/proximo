@@ -50,9 +50,9 @@ func TestSharingOf(t *testing.T) {
 				tc.edit(&cfg)
 			}
 			got := SharingOf(cfg, tc.intermediate)
-			if got.State != tc.state || !slices.Equal(got.Missing, tc.missing) || got.HasPeerServices() != tc.services {
+			if got.State != tc.state || !slices.Equal(got.Missing, tc.missing) || (len(got.PeerServices()) == 2) != tc.services {
 				t.Errorf("SharingOf = %+v, peer services %v; want state %d, missing %v, peer services %v",
-					got, got.HasPeerServices(), tc.state, tc.missing, tc.services)
+					got, (len(got.PeerServices()) == 2), tc.state, tc.missing, tc.services)
 			}
 			want := PeerNames{}
 			if tc.state >= SharingNamesKnown {

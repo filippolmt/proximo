@@ -28,6 +28,7 @@ type InventoryEntry struct {
 	Path      string              `json:"path,omitempty"`
 	Claimed   string              `json:"claimed,omitempty"`
 	Peer      *InventoryPeer      `json:"peer,omitempty"`
+	Gateway   string              `json:"gateway,omitempty"`
 	Collision *InventoryCollision `json:"collision,omitempty"`
 	Warning   string              `json:"warning,omitempty"`
 	Note      string              `json:"note,omitempty"`
@@ -70,6 +71,7 @@ func NewInventory(routes []Route) Inventory {
 				e.Scheme = "tcp"
 			}
 			e.Bare = r.Host
+			e.Gateway = r.Gateway
 			e.Qualified = r.Qualified
 			e.Peer = inventoryPeer(r)
 		}

@@ -38,6 +38,12 @@ type Sharing struct {
 	// be used is missing: an Intermediate constrained to another machine label
 	// or Peer suffix, an address that is not IPv4.
 	Missing []string
+	// GatewayMissing lists what the gateway names lack, in the same words, and
+	// is nil on a machine with no Gateway suffix. They need no certificate of
+	// the team's, so they do not take part in State.
+	GatewayMissing []string
+	// Gateway is true when a Gateway suffix is configured.
+	Gateway bool
 }
 
 // ReadSharing is SharingOf with the installed Intermediate; one that cannot be
@@ -71,6 +77,16 @@ func SharingOf(cfg config.Config, intermediate *x509.Certificate) Sharing {
 			s.Missing = append(s.Missing, v.name)
 		}
 	}
+	if s.Gateway = cfg.GatewaySuffix != ""; s.Gateway {
+		for _, v := range []string{"machine", "address"} {
+			if s.lacks(v) {
+				s.GatewayMissing = append(s.GatewayMissing, v)
+			}
+		}
+		if cfg.Machine != "" {
+			s.Names = PeerNames{Machine: cfg.Machine, Gateway: cfg.GatewaySuffix}
+		}
+	}
 	switch {
 	case s.lacks("machine") || s.lacks("peer-suffix"):
 		return s
@@ -81,29 +97,61 @@ func SharingOf(cfg config.Config, intermediate *x509.Certificate) Sharing {
 	default:
 		s.State = SharingResolvable
 	}
-	s.Names = PeerNames{Machine: cfg.Machine, Suffix: cfg.PeerSuffix}
+	s.Names.Machine, s.Names.Suffix = cfg.Machine, cfg.PeerSuffix
 	return s
 }
 
 func (s Sharing) lacks(value string) bool { return slices.Contains(s.Missing, value) }
 
-// HasPeerServices reports whether the peer DNS service and the peer relay
-// belong in the stack: they need peer names and an address to answer with, and
-// no certificate, so the question cuts across the states.
-func (s Sharing) HasPeerServices() bool {
-	return s.State >= SharingNamesKnown && !s.lacks("address")
+// GatewayOnly reports a machine that shares through a gateway and has no Peer
+// suffix: what its peer names would lack is not missing.
+func (s Sharing) GatewayOnly() bool { return s.Gateway && s.lacks("peer-suffix") }
+
+// Served is the names the watcher serves shared routes on: peer names only once
+// there is an Intermediate to sign for them, gateway names as soon as they can
+// be derived. The zero value when there are none.
+func (s Sharing) Served() PeerNames {
+	n := s.Names
+	if s.State < SharingServed {
+		n.Suffix = ""
+	}
+	if n.Suffix == "" && n.Gateway == "" {
+		return PeerNames{}
+	}
+	return n
+}
+
+// PeerServices lists the roles of the peer services that belong in the stack.
+// Each needs an address to answer on and no certificate, so the question cuts
+// across the states: the peer DNS service answers peer names alone, the relay
+// carries gateway names too.
+func (s Sharing) PeerServices() []string {
+	switch {
+	case s.lacks("address"):
+		return nil
+	case s.State >= SharingNamesKnown:
+		return []string{PeerDNS.Role, PeerRelay.Role}
+	case s.Names.Gateway != "":
+		return []string{PeerRelay.Role}
+	}
+	return nil
 }
 
 // MissingNote says which values are missing: "address and intermediate are not
 // configured".
-func (s Sharing) MissingNote() string {
-	switch n := len(s.Missing); n {
+func (s Sharing) MissingNote() string { return missingNote(s.Missing) }
+
+// GatewayMissingNote is MissingNote for what the gateway names lack.
+func (s Sharing) GatewayMissingNote() string { return missingNote(s.GatewayMissing) }
+
+func missingNote(missing []string) string {
+	switch n := len(missing); n {
 	case 0:
 		return ""
 	case 1:
-		return s.Missing[0] + " is not configured"
+		return missing[0] + " is not configured"
 	default:
-		return strings.Join(s.Missing[:n-1], ", ") + " and " + s.Missing[n-1] + " are not configured"
+		return strings.Join(missing[:n-1], ", ") + " and " + missing[n-1] + " are not configured"
 	}
 }
 

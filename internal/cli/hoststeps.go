@@ -77,6 +77,16 @@ func hostSteps(r platform.Runner, cfg *config.Config) []hostStep {
 			revert:    func() error { return tls.RemoveNSSTrust(r) },
 		},
 	}
+	// Written by up, which knows the names; taken back here. None on a machine
+	// that never had a gateway.
+	if names, err := dns.GatewayNames(); err == nil && len(names) > 0 {
+		steps = append(steps, hostStep{
+			revertMsg: "==> Removing the host resolver for the gateway names",
+			apply:     func() error { return nil },
+			revert:    func() error { return dns.SyncGateway(r, nil) },
+			inPlace:   func() bool { return true },
+		})
+	}
 	if cfg.TeamRoot == "" && cfg.TeamRootTrusted == "" {
 		return steps
 	}

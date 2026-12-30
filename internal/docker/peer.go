@@ -29,11 +29,13 @@ const (
 	peerKeyFile          = "machine-key.pem"
 )
 
-// PeerNames is what deriving a peer name needs: this machine's label and the
-// Peer suffix. The zero value derives nothing.
+// PeerNames is what deriving the names of a shared route needs: this machine's
+// label, the Peer suffix and the Gateway suffix, each suffix empty when it is
+// not configured. The zero value derives nothing.
 type PeerNames struct {
 	Machine string `json:"machine"`
-	Suffix  string `json:"suffix"`
+	Suffix  string `json:"suffix,omitempty"`
+	Gateway string `json:"gateway,omitempty"`
 }
 
 // Configured reports whether there is a machine label and a Peer suffix to
@@ -51,10 +53,25 @@ func (p PeerNames) IsPeerName(host string) bool {
 // not carry — longer than 253 octets or with a label longer than 63.
 func (p PeerNames) Name(host, tld string) (string, bool) {
 	base, ok := strings.CutSuffix(strings.ToLower(host), "."+tld)
-	if !ok {
+	if !ok || !p.Configured() {
 		return "", false
 	}
-	n := base + "." + tls.MachineSubtree(p.Machine, p.Suffix)
+	return dnsName(base + "." + tls.MachineSubtree(p.Machine, p.Suffix))
+}
+
+// GatewayName derives the gateway name of a local host: <host>-<machine> under
+// the Gateway suffix, on one label, since the wildcard a gateway presents covers
+// one. It refuses what Name refuses.
+func (p PeerNames) GatewayName(host, tld string) (string, bool) {
+	base, ok := strings.CutSuffix(strings.ToLower(host), "."+tld)
+	if !ok || p.Machine == "" || p.Gateway == "" {
+		return "", false
+	}
+	return dnsName(strings.ReplaceAll(base, ".", "-") + config.GatewayTail(p.Machine, p.Gateway))
+}
+
+// dnsName returns n, and whether DNS can carry it.
+func dnsName(n string) (string, bool) {
 	if len(n) > 253 {
 		return "", false
 	}
@@ -90,24 +107,34 @@ func (rc routedContainer) peerHosts(tld string, p PeerNames) (hosts, outside, to
 // peer router may be emitted, and removes it otherwise — so withdrawing a
 // value withdraws every peer router at the next `up`.
 func copyPeer(caDir, certDir string, cfg config.Config) error {
-	sharing := ReadSharing(cfg)
-	files := []string{peerFile, peerIntermediateFile, peerKeyFile}
-	if certDir == "" || sharing.State < SharingServed {
-		for _, f := range files {
+	served := ReadSharing(cfg).Served()
+	material := []string{peerIntermediateFile, peerKeyFile}
+	stale := []string{peerFile, peerIntermediateFile, peerKeyFile}
+	switch {
+	case certDir != "" && served.Suffix != "":
+		stale = nil
+	case served.Gateway != "":
+		// Gateway names are signed by the local CA: the names are all there is.
+		served.Suffix, material, stale = "", nil, material
+	}
+	if stale != nil {
+		for _, f := range stale {
 			if err := os.Remove(filepath.Join(caDir, f)); err != nil && !os.IsNotExist(err) {
 				return err
 			}
 		}
-		return nil
+		if served.Gateway == "" {
+			return nil
+		}
 	}
-	names, err := json.Marshal(sharing.Names)
+	names, err := json.Marshal(served)
 	if err != nil {
 		return err
 	}
 	// Atomic, since the watcher reads them at every reconcile and takes a file
 	// half written for a machine that does not share, withdrawing every peer leaf.
 	// The names go last: they are what says the rest is there.
-	for _, f := range files[1:] {
+	for _, f := range material {
 		data, err := os.ReadFile(filepath.Join(certDir, f))
 		if err != nil {
 			return err
@@ -119,7 +146,8 @@ func copyPeer(caDir, certDir string, cfg config.Config) error {
 	return platform.AtomicWrite(filepath.Join(caDir, peerFile), names, 0o644)
 }
 
-// peerMaterial is what the watcher signs peer leaves with.
+// peerMaterial is the names the watcher serves shared routes on, and what it
+// signs peer leaves with: nil without a Peer suffix.
 type peerMaterial struct {
 	names        PeerNames
 	intermediate *x509.Certificate
@@ -143,12 +171,19 @@ func loadPeerMaterial(caDir string) *peerMaterial {
 		return nil
 	}
 	var names PeerNames
-	if json.Unmarshal(raw, &names) != nil || names.Machine == "" || names.Suffix == "" {
+	if json.Unmarshal(raw, &names) != nil || names.Machine == "" || (names.Suffix == "" && names.Gateway == "") {
 		return nil
+	}
+	gatewayOnly := &peerMaterial{names: PeerNames{Machine: names.Machine, Gateway: names.Gateway}}
+	if names.Suffix == "" {
+		return gatewayOnly
 	}
 	intermediate, key, err := tls.LoadCA(filepath.Join(caDir, peerIntermediateFile), filepath.Join(caDir, peerKeyFile))
 	if err != nil {
-		return nil
+		if names.Gateway == "" {
+			return nil
+		}
+		return gatewayOnly
 	}
 	return &peerMaterial{
 		names: names, intermediate: intermediate, key: key,

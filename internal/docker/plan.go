@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"slices"
 	"sort"
+	"strings"
 
 	"github.com/moby/moby/api/types/container"
 )
@@ -137,6 +138,7 @@ func (p *routePlan) settle() {
 	for i := range res.kept {
 		p.sharePeer(&res.kept[i])
 	}
+	p.settleGateway(res.kept)
 	p.warnResolution(res)
 	p.routes = append(res.kept, nativeCerts(res.proximoNatives)...)
 
@@ -178,7 +180,19 @@ func (c candidate) withheldRows(tld string) []Route {
 // sharePeer gives a shared route its peer names, from the hosts it serves once
 // resolved.
 func (p *routePlan) sharePeer(rc *routedContainer) {
-	if p.peer == (PeerNames{}) || !rc.share || rc.isTCP() || rc.internal {
+	if !rc.share || rc.isTCP() || rc.internal {
+		return
+	}
+	// From the Bare hosts alone: the Namespace is already lost once the dots are
+	// dashes, so a qualified name would promise a stability it does not have.
+	for _, h := range rc.bareHosts() {
+		if n, ok := p.peer.GatewayName(h, p.tld); ok {
+			rc.gateway = append(rc.gateway, n)
+		} else if p.peer.Gateway != "" && strings.HasSuffix(h, "."+p.tld) {
+			p.warn(false, "container %s: the gateway name of %s would exceed 253 octets or a 63-octet label; not served on it", rc.name, h)
+		}
+	}
+	if !p.peer.Configured() {
 		return
 	}
 	var outside, tooLong []string
@@ -188,6 +202,32 @@ func (p *routePlan) sharePeer(rc *routedContainer) {
 	}
 	for _, h := range tooLong {
 		p.warn(false, "container %s: the peer name of %s would exceed 253 octets or a 63-octet label; not served on it", rc.name, h)
+	}
+}
+
+// settleGateway keeps each gateway name on one route per path. Two hosts can
+// derive the same one (a.b.test and a-b.test), and a container can declare it
+// outright: a declared host wins, then the first route in order.
+func (p *routePlan) settleGateway(kept []routedContainer) {
+	owner := map[string]string{}
+	key := func(rc routedContainer, h string) string { return hostKey(h) + rc.path }
+	for _, rc := range kept {
+		for _, h := range rc.hosts {
+			owner[key(rc, h)] = rc.name
+		}
+	}
+	for i := range kept {
+		rc := &kept[i]
+		var won []string
+		for _, n := range rc.gateway {
+			if o, taken := owner[key(*rc, n)]; taken && (o != rc.name || slices.Contains(won, n)) {
+				p.warn(false, "container %s: the gateway name %s already belongs to %s; not served on it", rc.name, n, o)
+				continue
+			}
+			owner[key(*rc, n)] = rc.name
+			won = append(won, n)
+		}
+		rc.gateway = won
 	}
 }
 

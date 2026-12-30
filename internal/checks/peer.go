@@ -24,6 +24,7 @@ const (
 	IDPeerDNS          = "peer-dns"
 	IDPeerRelay        = "peer-relay"
 	IDMesh             = "mesh"
+	IDGatewayNames     = "gateway-names"
 )
 
 // intermediateMargin is how long before expiry peer-intermediate fails, so
@@ -43,14 +44,17 @@ func sharingOf(env Env) docker.Sharing {
 }
 
 // peerSkip is the Skip a peer Check returns on a machine with no peer names,
-// or — for the Checks that ask the peer services — with no usable address, or
-// when the configuration could not be read at all; ok means it may run.
-func peerSkip(env Env, needServices bool) (Result, bool) {
+// or — for the Checks that ask a peer service — with that service not in the
+// stack, or when the configuration could not be read at all; ok means it may
+// run.
+func peerSkip(env Env, service string) (Result, bool) {
 	if env.ConfigErr != nil {
 		return Skipped("the configuration could not be read: %v", env.ConfigErr), false
 	}
 	switch sharing := sharingOf(env); {
-	case needServices && !sharing.HasPeerServices():
+	case slices.Contains(sharing.PeerServices(), service):
+		return Result{}, true
+	case service != "":
 		return Skipped("machine, peer-suffix or a usable address is not configured"), false
 	case sharing.State < docker.SharingNamesKnown:
 		return Skipped("machine or peer-suffix is not configured"), false
@@ -104,13 +108,18 @@ func peerChecks(env Env) []Check {
 	p := env.Peer
 	subtree := tls.MachineSubtree(p.Machine, p.PeerSuffix)
 	sentinel := dns.Sentinel(subtree)
+	// The relay carries gateway names on a machine that has no peer names.
+	relayName := sentinel
+	if p.PeerSuffix == "" {
+		relayName = strings.TrimSuffix(dns.Sentinel(""), ".") + config.GatewayTail(p.Machine, p.GatewaySuffix)
+	}
 	return []Check{
 		{
 			ID:   IDPeerIntermediate,
 			Name: "The machine's intermediate is valid for at least 30 more days",
 			Doc:  "the-machines-intermediate-is-about-to-expire",
 			Run: func(context.Context) Result {
-				if skip, ok := peerSkip(env, false); !ok {
+				if skip, ok := peerSkip(env, ""); !ok {
 					return skip
 				}
 				c, err := env.Intermediate()
@@ -142,7 +151,7 @@ func peerChecks(env Env) []Check {
 			Doc:   "a-shared-route-is-not-served-on-its-peer-names",
 			Needs: []string{IDStack},
 			Run: func(ctx context.Context) Result {
-				if skip, ok := peerSkip(env, false); !ok {
+				if skip, ok := peerSkip(env, ""); !ok {
 					return skip
 				}
 				routes, err := env.Routes(ctx)
@@ -189,7 +198,7 @@ func peerChecks(env Env) []Check {
 			Doc:   "proximo-does-not-answer-on-the-mesh-address",
 			Needs: []string{IDStack},
 			Run: func(ctx context.Context) Result {
-				if skip, ok := peerSkip(env, true); !ok {
+				if skip, ok := peerSkip(env, docker.PeerDNS.Role); !ok {
 					return skip
 				}
 				server := fmt.Sprintf("%s:%d", p.Address, config.PeerDNSPort)
@@ -213,20 +222,20 @@ func peerChecks(env Env) []Check {
 			Doc:   "proximo-does-not-answer-on-the-mesh-address",
 			Needs: []string{IDStack},
 			Run: func(ctx context.Context) Result {
-				if skip, ok := peerSkip(env, true); !ok {
+				if skip, ok := peerSkip(env, docker.PeerRelay.Role); !ok {
 					return skip
 				}
 				// Traefik listens on the loopback only; a colleague reaches it
 				// through the relay. A completed handshake is the proof: whether
 				// the certificate is valid is peer-intermediate's question.
 				server := net.JoinHostPort(p.Address, strconv.Itoa(config.PeerRelayPort))
-				detail, err := answersTLS(ctx, env, server, sentinel)
+				detail, err := answersTLS(ctx, env, server, relayName)
 				if err == nil {
 					return Passed("%s", detail)
 				}
 				return unanswered{
 					svc: docker.PeerRelay, err: err, detail: detail,
-					elsewhere: fmt.Sprintf("openssl s_client -connect %s -servername %s", server, sentinel),
+					elsewhere: fmt.Sprintf("openssl s_client -connect %s -servername %s", server, relayName),
 				}.result(ctx, env)
 			},
 		},
@@ -250,6 +259,38 @@ func peerChecks(env Env) []Check {
 					return Failed(remedy, "%s resolves to %q through the system resolver, not %s", sentinel, addr, p.Address)
 				}
 				return Passed("%s resolves to %s", sentinel, p.Address)
+			},
+		},
+		{
+			ID:    IDGatewayNames,
+			Name:  "This machine opens its own gateway names itself",
+			Doc:   "this-machine-does-not-open-its-own-gateway-names",
+			Needs: []string{IDStack, IDDNSServer},
+			Run: func(ctx context.Context) Result {
+				if env.ConfigErr != nil {
+					return Skipped("the configuration could not be read: %v", env.ConfigErr)
+				}
+				sharing := sharingOf(env)
+				if !sharing.Gateway {
+					return Skipped("gateway-suffix is not configured")
+				}
+				if len(sharing.GatewayMissing) > 0 {
+					return Failed(docker.PeerValueCommand(sharing.GatewayMissing[0]), "%s", sharing.GatewayMissingNote())
+				}
+				routes, err := env.Routes(ctx)
+				if err != nil {
+					return Failed("docker ps --filter label=proximo.share", "could not list routes: %v", err)
+				}
+				names := docker.GatewayNames(routes)
+				for _, n := range names {
+					switch addr, err := env.SystemResolve(ctx, n); {
+					case err != nil:
+						return Failed("proximo up", "the system resolver could not be asked for %s: %v", n, err)
+					case addr != "127.0.0.1":
+						return Failed("proximo up", "%s resolves to %q on this machine, not 127.0.0.1", n, addr)
+					}
+				}
+				return Passed("%d gateway name(s)", len(names))
 			},
 		},
 	}

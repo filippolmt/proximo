@@ -252,14 +252,14 @@ func (d *dynamicDir) syncCerts(routed []routedContainer, peer *peerMaterial) {
 			continue
 		}
 		active[rc.safe] = true
-		if pair := d.leafPair(rc.safe); pair.sync(rc.safe, "certificate", slices.Sorted(slices.Values(rc.hosts)), d.ca) {
+		if pair := d.leafPair(rc.safe); pair.sync(rc.safe, "certificate", slices.Sorted(slices.Values(rc.localHosts())), d.ca) {
 			leaves = append(leaves, pair)
 			if def == (certPair{}) {
 				log.Printf("proximo watcher: no default certificate; the default store falls back to %s's", rc.safe)
 				def = pair
 			}
 		}
-		if len(rc.peer) == 0 || peer == nil {
+		if len(rc.peer) == 0 || peer == nil || peer.intermediate == nil {
 			continue
 		}
 		peerActive[rc.safe] = true

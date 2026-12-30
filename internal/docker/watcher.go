@@ -154,6 +154,7 @@ type routedContainer struct {
 	withheld    bool              // a proximo route the plan does not serve, reduced to its claims (see withheldClaims)
 	denied      []denyRule        // native rules the watcher blocks, on an entry of deniedNatives only
 	peer        []string          // the peer names served, derived after resolution; never merged into hosts, which feed the local CA's SANs and the Collision detector
+	gateway     []string          // the gateway names served, derived after resolution like peer; on the local router and the local CA's leaf too, for this machine's own browser
 }
 
 // qualifyHosts gives every declared host under tld the qualified counterpart
@@ -725,7 +726,25 @@ func portFromExposed(ports network.PortSet) (port, count int, ok bool) {
 // to safe charsets before reaching here, so templating them into the rule is
 // safe. The host alternation is parenthesized when a prefix is present so the
 // `&&` binds across all hosts (`(Host(a) || Host(b)) && PathPrefix(/p)`).
-func routerRule(rc routedContainer) string { return hostRule(rc.hosts, rc.path) }
+func routerRule(rc routedContainer) string { return hostRule(rc.localHosts(), rc.path) }
+
+// localHosts are the names the route answers on to this machine: its hosts, and
+// its gateway names, which the gateway cannot carry back to the machine that
+// serves them (docs/adr/0015).
+func (rc routedContainer) localHosts() []string { return union(rc.hosts, rc.gateway) }
+
+// sharedHosts are the names the route answers on over the mesh.
+func (rc routedContainer) sharedHosts() []string { return union(rc.peer, rc.gateway) }
+
+func union(a, b []string) []string {
+	out := slices.Clone(a)
+	for _, h := range b {
+		if !slices.Contains(out, h) {
+			out = append(out, h)
+		}
+	}
+	return out
+}
 
 // hostRule is routerRule over any host set: the local router's hosts, or the
 // peer router's peer names.
@@ -831,8 +850,8 @@ func renderRouter(rc routedContainer) []byte {
 		b.WriteString("      middlewares:\n")
 		fmt.Fprintf(&b, "        - %s\n", redirectID)
 	}
-	if len(rc.peer) > 0 {
-		writeTLSRouter(id+"-peer", peerEntryPoint, hostRule(rc.peer, rc.path))
+	if shared := rc.sharedHosts(); len(shared) > 0 {
+		writeTLSRouter(id+"-peer", peerEntryPoint, hostRule(shared, rc.path))
 	}
 	// middlewares: is a sibling of routers:/services: under http:, so emitting
 	// it here (before services) is order-free. The curated, strip, and redirect

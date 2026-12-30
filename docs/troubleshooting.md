@@ -873,6 +873,21 @@ resolving peers fails it even while colleagues reach it. Being a resolving peer
 is a requirement for publishing: add the machine to the set the subtrees are
 distributed to.
 
+## This machine does not open its own gateway names
+
+`gateway-names` failed. On the machine that shares it, a
+[gateway name](sharing.md#sharing-through-a-gateway) must resolve to `127.0.0.1`.
+Sent to the gateway instead, the request asks it to forward a machine to itself,
+which a gateway can refuse, for example with `421`. Colleagues are not affected.
+
+- **A value is missing**: the Remedy is the command that sets it.
+- **The name resolves elsewhere**: the container was shared after the last
+  `proximo up`, or the password was not given. Run `proximo up` in a terminal.
+- **It still does**: `scutil --dns` on macOS, or `resolvectl status` on Linux, lists
+  the resolvers. proximo's is the one whose domain is the whole name.
+- **The Check passes and the browser still gets the gateway**: the browser uses a
+  DNS-over-HTTPS server of its own, which skips the system resolver.
+
 ## The machine's intermediate is about to expire
 
 `peer-intermediate` failed: the intermediate expires in under 30 days, or has.

@@ -721,19 +721,24 @@ func markPeer(exchanges []inspect.Exchange, p docker.PeerNames) {
 }
 
 // peerExclusionNote says how many Exchanges --host left out because they
-// arrived on the named host's peer name, and names the command that includes
+// arrived on the named host's peer or gateway name, and names the command that includes
 // them: --service, which unions local and peer Exchanges because it selects by
 // backend. --host itself stays an exact match. When several services served
 // them, every candidate is named rather than one chosen.
 func peerExclusionNote(window []inspect.Exchange, q question, tld string, p docker.PeerNames, servicesOf func([]inspect.Exchange) []docker.Service) string {
-	if !p.Configured() {
-		return ""
+	peerHost, _ := p.Name(q.host, tld)
+	gatewayHost, _ := p.GatewayName(q.host, tld)
+	var excluded []inspect.Exchange
+	var arrived []string
+	for _, n := range []struct{ host, kind string }{{peerHost, "peer"}, {gatewayHost, "gateway"}} {
+		if n.host == "" {
+			continue
+		}
+		if got := inspect.Select(window, n.host, q.since, 0, !q.all); len(got) > 0 {
+			excluded = append(excluded, got...)
+			arrived = append(arrived, fmt.Sprintf("%s, its %s name", n.host, n.kind))
+		}
 	}
-	peerHost, ok := p.Name(q.host, tld)
-	if !ok {
-		return ""
-	}
-	excluded := inspect.Select(window, peerHost, q.since, 0, !q.all)
 	if len(excluded) == 0 {
 		return ""
 	}
@@ -745,6 +750,6 @@ func peerExclusionNote(window []inspect.Exchange, q question, tld string, p dock
 	for i, s := range services {
 		cmds[i] = "`proximo errors --service " + string(s) + "`"
 	}
-	return fmt.Sprintf("%d Exchange(s) arrived on %s, its peer name, and are not listed: --host is an exact match. %s, without --host, includes them.",
-		len(excluded), peerHost, strings.Join(cmds, " or "))
+	return fmt.Sprintf("%d Exchange(s) arrived on %s, and are not listed: --host is an exact match. %s, without --host, includes them.",
+		len(excluded), strings.Join(arrived, " or "), strings.Join(cmds, " or "))
 }

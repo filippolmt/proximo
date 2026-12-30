@@ -5,6 +5,8 @@ import (
 	"os/exec"
 	"path/filepath"
 	"testing"
+
+	"github.com/filippolmt/proximo/internal/config"
 )
 
 // The materialized Compose file is assembled from an embedded asset and Go
@@ -64,7 +66,7 @@ func TestAChangedTraefikConfigRecreatesTraefik(t *testing.T) {
 	if err := os.WriteFile(yml, append(mustRead(t, "assets/traefik/traefik.yml"), "# another build\n"...), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := writeEnv(dir, "test", image, "10.101.0.0/24"); err != nil {
+	if err := writeEnv(dir, "test", image, config.Config{Subnet: "10.101.0.0/24"}); err != nil {
 		t.Fatal(err)
 	}
 	if changed := composeHash(t, dir, "traefik"); changed == first {

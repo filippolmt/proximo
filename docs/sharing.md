@@ -76,6 +76,59 @@ keeps it; the guides cite them by number where they bound a behaviour.
     included, is judged on the relayed path. A direct path is an improvement the
     transport may deliver, never something the design relies on.
 
+## Two ways to share
+
+A shared route is opened by one of two kinds of name, and a machine can have both.
+
+| | [Gateway name](#sharing-through-a-gateway) | Peer name |
+| --- | --- | --- |
+| Example | `api-studio-01.web.example.com` | `api.studio-01.mesh.internal` |
+| The team runs | an HTTPS reverse proxy on the mesh, with a public wildcard certificate | a certificate authority kept offline ([the team root](#the-team-root-and-the-intermediates)) |
+| A colleague installs | nothing but the mesh client | proximo, and the team root in their trust store |
+| Each sharing machine needs | a label and an address | those, and a signed intermediate |
+| Each new page needs | the label, and one entry on the gateway | the label |
+| Between the two machines | the gateway, which reads the traffic | nothing |
+
+If the team has a gateway, or can run one, start there. The rest of this guide is
+about peer names wherever it speaks of certificates and DNS forwarding.
+
+## Sharing through a gateway
+
+*[ADR 0015](adr/0015-a-shared-route-answers-on-a-gateway-name.md).*
+
+A **gateway** is any HTTPS reverse proxy that machines on the mesh can reach and
+that can reach them. proximo names no product and never talks to it. It must:
+
+1. Present a certificate the colleagues' browsers already trust for
+   `*.<gateway-suffix>`, typically a wildcard from a public CA.
+2. Have one entry per page, `<name>-<machine>.<gateway-suffix>`, that forwards to
+   `<address>` of that machine on port 443, over HTTPS.
+3. **Pass the `Host` header through.** proximo routes on it.
+4. **Not verify the certificate** of the machine, which its local CA signs.
+5. Be reachable from the mesh alone, and admit the people who may open the page.
+
+The mesh then needs to admit the gateway, and nobody else, to TCP 443 of the
+sharing machines. Prefer a domain used for nothing else: an app can set a cookie
+for the parent domain of its name.
+
+On each sharing machine, once:
+
+```sh
+proximo config machine studio-01
+proximo config address <mesh-ip>
+proximo config gateway-suffix web.example.com
+proximo up
+```
+
+Then add `proximo.share=true` to a container and run `proximo up` again.
+`proximo status` prints the name to create on the gateway, and to send, in the
+[`GATEWAY` column](cli.md#the-gateway-column).
+
+On the sharing machine that name resolves to `127.0.0.1`, because a gateway can
+refuse to carry a machine's request back to itself. `proximo up` arranges it, and
+asks for a password when a name is new. So a page that opens there proves the app
+works on that name, not that a colleague can reach it: ask one.
+
 ## Who can reach a shared route
 
 The mesh grants access to a **machine**, never to a route: every shared route on
@@ -137,7 +190,10 @@ decides who reaches the machine.
 - **One route**: remove `proximo.share` from the container.
 - **The whole machine**: bring the mesh down. The machine loses its mesh address,
   and no colleague reaches it.
-- **Serving peer routes at all**: `proximo config unset machine`, then
+- **Sharing through the gateway**: `proximo config unset gateway-suffix`, then
+  `proximo up`, which also removes the resolver entries. Remove the entries on the
+  gateway too.
+- **Serving shared routes at all**: `proximo config unset machine`, then
   `proximo up` to remove the peer services.
 
 The team-side steps are in [Stopping](sharing-setup.md#stopping).

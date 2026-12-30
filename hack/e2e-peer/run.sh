@@ -181,4 +181,31 @@ got=$(on docker network inspect proximo_default --format '{{range .IPAM.Config}}
 case " $got" in *" $subnet "*) ;; *) fail "proximo_default is on '$got', want $subnet" ;; esac
 verify
 
+echo "==> sharing through a gateway instead: no Peer suffix, team root or intermediate"
+gateway=web.example.com
+for v in intermediate team-root peer-suffix; do on proximo config unset "$v" >/dev/null; done
+on proximo config gateway-suffix "$gateway"
+# No systemd-resolved here, so the names cannot be resolved locally: a warning.
+out=$(on proximo up 2>&1) || fail "up failed over the gateway names: $out"
+case $out in *"may not open its own gateway names"*) ;; *) fail "up did not warn: $out" ;; esac
+case " $(on docker ps --format '{{.Names}}' | tr '\n' ' ') " in
+*peer-dns*) fail "the peer DNS service outlived the Peer suffix" ;;
+*proximo-peer-relay-1*) ;;
+*) fail "no peer relay" ;;
+esac
+# As a gateway asks: by address, so with no SNI, the name in Host, unverified.
+gateway_get() { relay_get "$address" -k "https://$address/" -H "Host: $1"; }
+name=shared-studio-01.$gateway
+served "$name to the gateway" "^Host: $name" gateway_get "$name"
+refused "a peer name, withdrawn" "$address" / -H "Host: shared.$peer"
+refused "an unshared route's gateway name" "$address" / -H "Host: unshared-studio-01.$gateway"
+refused "an unshared route" "$address" / -H 'Host: unshared.test'
+[ -z "$leaks" ] || fail "reachable over the relay: $leaks"
+on cat /root/.proximo/tls/ca.pem | docker exec -i "$localhost" sh -c 'cat > /tmp/local-ca.pem'
+served "$name on the machine itself, vouched for by its local CA" "^Host: $name" \
+	fetch "$localhost" 127.0.0.1 "$name" --cacert /tmp/local-ca.pem "https://$name/"
+answer() { on nslookup -port=5354 "$1" 127.0.0.1 2>/dev/null | grep -c 'Address: 127.0.0.1$'; }
+[ "$(answer "$name")" = 1 ] || fail "the DNS server does not answer $name with the loopback"
+[ "$(answer "shared-studio-02.$gateway")" = 0 ] || fail "the DNS server answers another machine's gateway name"
+
 echo "OK: over the peer relay, the shared routes answer and nothing else does"

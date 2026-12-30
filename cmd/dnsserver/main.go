@@ -28,8 +28,12 @@ func main() {
 		}
 	}
 
-	srv := &dns.Server{TLD: tld, Addr: addr, Upstream: upstream}
+	gateway := os.Getenv("PROXIMO_GATEWAY_TAIL")
+	srv := &dns.Server{TLD: tld, GatewayTail: gateway, Addr: addr, Upstream: upstream}
 	desc := fmt.Sprintf("*.%s -> 127.0.0.1", tld)
+	if gateway != "" {
+		desc += fmt.Sprintf(", *%s -> 127.0.0.1", gateway)
+	}
 	// The peer DNS service runs this binary too, as its own Compose service.
 	if subtree := os.Getenv("PROXIMO_PEER_SUBTREE"); subtree != "" {
 		a, err := config.ParseAddress(os.Getenv("PROXIMO_PEER_ADDRESS"))

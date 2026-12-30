@@ -67,6 +67,8 @@ services:
     environment:
       PROXIMO_TLD: ${PROXIMO_TLD:-test}
       PROXIMO_DNS_ADDR: ":5353"
+      # How this machine's gateway names end; empty without a gateway.
+      PROXIMO_GATEWAY_TAIL: ${PROXIMO_GATEWAY_TAIL:-}
     ports:
       - "127.0.0.1:__DNSPORT__:5353/udp"
     labels:

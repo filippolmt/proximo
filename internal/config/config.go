@@ -78,6 +78,10 @@ type Config struct {
 	Machine string `json:"machine,omitempty"`
 	// PeerSuffix is the multi-label suffix every peer name lives under.
 	PeerSuffix string `json:"peer_suffix,omitempty"`
+	// GatewaySuffix is the suffix the team's gateway serves shared routes under:
+	// <name>-<machine>.<suffix> (docs/adr/0015). It needs no Peer suffix, and no
+	// Team root.
+	GatewaySuffix string `json:"gateway_suffix,omitempty"`
 	// Address is the address proximo answers this machine's peer names with:
 	// the machine's own address on the mesh.
 	Address string `json:"address,omitempty"`
@@ -189,20 +193,25 @@ const MachineRule = "The machine label names a machine, not a person: colleagues
 // NormalizePeerSuffix validates a Peer suffix: at least two DNS labels of
 // [a-z0-9-], lowercased, leading and trailing dots stripped. NormalizeTLD does
 // not fit: it accepts exactly one label.
-func NormalizePeerSuffix(raw string) (string, error) {
+func NormalizePeerSuffix(raw string) (string, error) { return normalizeSuffix("peer", raw) }
+
+// NormalizeGatewaySuffix validates a Gateway suffix by the same rules.
+func NormalizeGatewaySuffix(raw string) (string, error) { return normalizeSuffix("gateway", raw) }
+
+func normalizeSuffix(kind, raw string) (string, error) {
 	s := strings.Trim(strings.ToLower(strings.TrimSpace(raw)), ".")
 	labels := strings.Split(s, ".")
 	if len(labels) < 2 || len(s) > 253 {
-		return "", fmt.Errorf("invalid peer suffix %q: use at least two DNS labels of [a-z0-9-]", raw)
+		return "", fmt.Errorf("invalid %s suffix %q: use at least two DNS labels of [a-z0-9-]", kind, raw)
 	}
 	for _, l := range labels {
 		if !labelPattern.MatchString(l) || len(l) > 63 {
-			return "", fmt.Errorf("invalid peer suffix %q: %q is not a DNS label of [a-z0-9-]", raw, l)
+			return "", fmt.Errorf("invalid %s suffix %q: %q is not a DNS label of [a-z0-9-]", kind, raw, l)
 		}
 	}
 	// mDNS answers .local ahead of any nameserver the mesh configures.
 	if labels[len(labels)-1] == "local" {
-		return "", fmt.Errorf("invalid peer suffix %q: .local is answered by mDNS first, so no peer name under it would resolve", raw)
+		return "", fmt.Errorf("invalid %s suffix %q: .local is answered by mDNS first, so no name under it would resolve", kind, raw)
 	}
 	return s, nil
 }
@@ -216,6 +225,13 @@ func PeerSuffixWarning(suffix string) string {
 	}
 	return fmt.Sprintf(".%s is not reserved from delegation: the day someone registers it, every peer name under %s stops resolving. Pick a suffix under a reserved label, such as .internal.", last, suffix)
 }
+
+// GatewayTail is how every gateway name of a machine ends: -<machine>.<suffix>.
+func GatewayTail(machine, suffix string) string { return "-" + machine + "." + suffix }
+
+// GatewayRule is printed on every `config gateway-suffix`: what proximo cannot
+// see of a gateway it never talks to.
+const GatewayRule = "It takes effect at the next proximo up. The gateway must forward each name to this machine's address on port 443 over HTTPS, keep the Host header, and not verify the certificate."
 
 // ParseAddress validates the address proximo answers peer names with.
 func ParseAddress(raw string) (string, error) {
