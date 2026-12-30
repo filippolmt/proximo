@@ -120,6 +120,10 @@ proximo config gateway-suffix web.example.com
 proximo up
 ```
 
+With Docker Desktop on macOS, port 443 opens on the mesh address only with one of its
+settings turned on
+([which, and what it exposes](troubleshooting.md#proximo-does-not-answer-on-the-mesh-address)).
+
 Then add `proximo.share=true` to a container and run `proximo up` again.
 `proximo status` prints the name to create on the gateway, and to send, in the
 [`GATEWAY` column](cli.md#the-gateway-column).
