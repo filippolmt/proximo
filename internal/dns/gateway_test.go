@@ -2,10 +2,10 @@ package dns
 
 import (
 	"errors"
-	"maps"
 	"net"
 	"os"
 	"path/filepath"
+	"slices"
 	"testing"
 
 	"github.com/filippolmt/proximo/internal/platform"
@@ -37,24 +37,21 @@ func TestSyncGatewayDarwin(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	const m, n = "-m.example.com", "-n-m.example.com"
 	r := &fileRunner{}
 	for _, tc := range []struct {
-		names  map[string]string
+		names  []string
 		writes int
 	}{
-		{map[string]string{"a-m.example.com": m, "b-m.example.com": m}, 2},
-		{map[string]string{"a-m.example.com": m, "b-m.example.com": m}, 0},
-		{map[string]string{"b-m.example.com": m, "c-n-m.example.com": m}, 2},
-		// The same name, derived by a machine with another label.
-		{map[string]string{"c-n-m.example.com": n}, 2},
-		{map[string]string{}, 1},
+		{[]string{"a--m.example.com", "b--m.example.com"}, 2},
+		{[]string{"a--m.example.com", "b--m.example.com"}, 0},
+		{[]string{"b--m.example.com", "c--m.example.com"}, 2},
+		{nil, 2},
 	} {
 		r.writes = 0
 		if err := syncGatewayDarwin(r, tc.names); err != nil {
 			t.Fatal(err)
 		}
-		if got, _ := gatewayNamesDarwin(); !maps.Equal(got, tc.names) || r.writes != tc.writes {
+		if got, _ := gatewayNamesDarwin(); !slices.Equal(got, tc.names) || r.writes != tc.writes {
 			t.Errorf("names %v with %d writes, want %v with %d", got, r.writes, tc.names, tc.writes)
 		}
 	}
@@ -69,11 +66,11 @@ func TestSyncGatewayLinux(t *testing.T) {
 	orig := resolvedDropInDir
 	resolvedDropInDir = t.TempDir()
 	t.Cleanup(func() { resolvedDropInDir = orig })
-	names := map[string]string{"a-m.example.com": "-m.example.com", "b-m.example.com": "-m.example.com"}
+	names := []string{"a--m.example.com", "b--m.example.com"}
 	if err := os.WriteFile(gatewayDropIn(), []byte(gatewayFileLinux(names)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := gatewayNamesLinux(); err != nil || !maps.Equal(got, names) {
+	if got, err := gatewayNamesLinux(); err != nil || !slices.Equal(got, names) {
 		t.Errorf("names = %v, %v", got, err)
 	}
 	// A systemd-resolved that did not restart still sends the names here: they
@@ -81,7 +78,7 @@ func TestSyncGatewayLinux(t *testing.T) {
 	if err := syncGatewayLinux(&fileRunner{sudoErr: errors.New("boom")}, nil); err == nil {
 		t.Error("a failed restart is not reported")
 	}
-	if got, err := gatewayNamesLinux(); err != nil || !maps.Equal(got, names) {
+	if got, err := gatewayNamesLinux(); err != nil || !slices.Equal(got, names) {
 		t.Errorf("after a failed restart: names = %v, %v", got, err)
 	}
 	r := &fileRunner{}
@@ -126,12 +123,12 @@ func TestServerAnswersGatewayNames(t *testing.T) {
 		}
 		return ""
 	}
-	const tail = "-studio-01.web.example.com"
+	const tail = "--studio-01.web.example.com"
 	for _, tc := range []struct{ tail, name, want string }{
-		{tail, "api-studio-01.web.example.com", "127.0.0.1"},
+		{tail, "api--studio-01.web.example.com", "127.0.0.1"},
 		{tail, "api.test", "127.0.0.1"},
-		{tail, "api-studio-02.web.example.com", ""},
-		{"", "api-studio-01.web.example.com", ""},
+		{tail, "api--studio-02.web.example.com", ""},
+		{"", "api--studio-01.web.example.com", ""},
 		{"", "api.test", "127.0.0.1"},
 	} {
 		if got := ask(tc.tail, tc.name); got != tc.want {

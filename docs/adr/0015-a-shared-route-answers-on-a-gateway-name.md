@@ -13,13 +13,16 @@ listens on the mesh, holds a publicly trusted wildcard certificate and knows who
 may reach what. This is the **gateway**.
 
 **Decision.** With a machine label and a **Gateway suffix** configured, a shared
-route also answers on `<name>-<machine>.<gateway-suffix>`. The gateway terminates
+route also answers on `<name>--<machine>.<gateway-suffix>`. The gateway terminates
 the colleague's TLS and forwards to `<address>:443`, where the peer relay already
 listens. It needs no team root, no intermediate and no Peer suffix.
 
 1. **One label.** A public wildcard covers one label, so the dots of the host
-   become dashes and the machine label is joined with one:
-   `api.v2.test` is `api-v2-studio-01.<gateway-suffix>`.
+   become dashes and the machine label is joined with two:
+   `api.v2.test` is `api-v2--studio-01.<gateway-suffix>`. Two, so that `api-studio` on
+   `01` and `api` on `studio-01` differ: no machine sees the other's names, and a
+   machine label with two dashes in a row is refused. A name that would start with
+   `xn--`, the mark of an encoded international label, is not served.
 2. **From the Bare host only.** With the dots gone, a Namespace is no longer a
    subtree of its own, so a qualified form would promise a stability it lacks. A
    container that loses its Bare host has no gateway name. Two hosts that derive
@@ -72,9 +75,6 @@ a page shared by peer name depends on no central service.
   shared route has a name this machine does not resolve yet. A failure there is a
   warning: `.test` is served all the same.
 - **Every command that converges the stack can too**, `update` included.
-- **Machine labels must not end like one another.** `api-studio` on `01` and `api` on
-  `studio-01` derive one name, and no machine sees the other. A separator no host can
-  hold does not exist on a single label.
 - **The gateway needs an entry for each page.** proximo creates none.
 - **The gateway reads the traffic, and is a single point of failure** for every
   page shared through it.

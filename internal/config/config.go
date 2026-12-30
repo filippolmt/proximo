@@ -79,7 +79,7 @@ type Config struct {
 	// PeerSuffix is the multi-label suffix every peer name lives under.
 	PeerSuffix string `json:"peer_suffix,omitempty"`
 	// GatewaySuffix is the suffix the team's gateway serves shared routes under:
-	// <name>-<machine>.<suffix> (docs/adr/0015). It needs no Peer suffix, and no
+	// <name>--<machine>.<suffix> (docs/adr/0015). It needs no Peer suffix, and no
 	// Team root.
 	GatewaySuffix string `json:"gateway_suffix,omitempty"`
 	// Address is the address proximo answers this machine's peer names with:
@@ -183,6 +183,9 @@ func NormalizeMachine(raw string) (string, error) {
 	if !labelPattern.MatchString(m) || len(m) > 63 {
 		return "", fmt.Errorf("invalid machine label %q: use a single DNS label of [a-z0-9-], at most 63 characters", raw)
 	}
+	if strings.Contains(m, "--") {
+		return "", fmt.Errorf("invalid machine label %q: two dashes in a row separate it from the host in a gateway name", raw)
+	}
 	return m, nil
 }
 
@@ -226,8 +229,10 @@ func PeerSuffixWarning(suffix string) string {
 	return fmt.Sprintf(".%s is not reserved from delegation: the day someone registers it, every peer name under %s stops resolving. Pick a suffix under a reserved label, such as .internal.", last, suffix)
 }
 
-// GatewayTail is how every gateway name of a machine ends: -<machine>.<suffix>.
-func GatewayTail(machine, suffix string) string { return "-" + machine + "." + suffix }
+// GatewayTail is how every gateway name of a machine ends: --<machine>.<suffix>.
+// The two dashes tell the host from the machine: no label holds them (NormalizeMachine),
+// so api-studio on 01 and api on studio-01 never derive one name.
+func GatewayTail(machine, suffix string) string { return "--" + machine + "." + suffix }
 
 // GatewayRule is printed on every `config gateway-suffix`: what proximo cannot
 // see of a gateway it never talks to.

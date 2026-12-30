@@ -247,7 +247,7 @@ func (p *routePlan) shareGateway(kept []routedContainer) {
 			}
 			n, ok := p.peer.GatewayName(h, p.tld)
 			if !ok {
-				refuse(h, fmt.Sprintf("the gateway name of %s would exceed 253 octets or a 63-octet label", h))
+				refuse(h, fmt.Sprintf("the gateway name of %s would exceed 253 octets or a 63-octet label, or start with xn--", h))
 				continue
 			}
 			o, taken := owners[n]

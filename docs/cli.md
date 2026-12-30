@@ -958,7 +958,8 @@ proximo config machine <label>
 Set this machine's label in its peer names.
 
 - **Refused**: anything that is not a single DNS label of `[a-z0-9-]` (lowercased,
-  as `config tld` does), or longer than 63 octets.
+  as `config tld` does), longer than 63 octets, or with two dashes in a row, which
+  separate the host from the machine in a [gateway name](sharing.md#sharing-through-a-gateway).
 - **Printed on every set, unconditionally**: the rule — the label names a
   machine, not a person; colleagues bookmark it and write it into READMEs, so it
   must be neutral and stable (`studio-01`, never a person's name, a model or an
@@ -1011,7 +1012,7 @@ proximo config gateway-suffix <suffix>
 Set the suffix under which the team's
 [gateway](sharing.md#sharing-through-a-gateway) serves shared routes: with
 `web.example.com`, `api.test` on the machine `studio-01` answers on
-`api-studio-01.web.example.com`. There is no default. It needs
+`api--studio-01.web.example.com`. There is no default. It needs
 [`config machine`](#proximo-config-machine) and
 [`config address`](#proximo-config-address), and no team root.
 

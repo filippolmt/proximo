@@ -59,15 +59,21 @@ func (p ShareNames) PeerName(host, tld string) (string, bool) {
 	return dnsName(base + "." + tls.MachineSubtree(p.Machine, p.PeerSuffix))
 }
 
-// GatewayName derives the gateway name of a local host: <host>-<machine> under
+// GatewayName derives the gateway name of a local host: <host>--<machine> under
 // the Gateway suffix, on one label, since the wildcard a gateway presents covers
-// one. It refuses what PeerName refuses.
+// one. It refuses what PeerName refuses, and a name that would start with xn--.
 func (p ShareNames) GatewayName(host, tld string) (string, bool) {
 	base, ok := strings.CutSuffix(strings.ToLower(host), "."+tld)
 	if !ok || p.Machine == "" || p.GatewaySuffix == "" {
 		return "", false
 	}
-	return dnsName(strings.ReplaceAll(base, ".", "-") + config.GatewayTail(p.Machine, p.GatewaySuffix))
+	n, ok := dnsName(strings.ReplaceAll(base, ".", "-") + config.GatewayTail(p.Machine, p.GatewaySuffix))
+	// xn-- announces an encoded international label, which this is not, so a
+	// client may refuse it.
+	if !ok || strings.HasPrefix(n, "xn--") {
+		return "", false
+	}
+	return n, true
 }
 
 // dnsName returns n, and whether DNS can carry it.

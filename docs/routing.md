@@ -447,8 +447,9 @@ rule holds:
   served, with a watcher warning — a label fault, like every other.
 
 On a machine with a [gateway](sharing.md#sharing-through-a-gateway) configured the
-route also gains a **gateway name**, `<name>-<machine>.<gateway-suffix>`: the
-declared host without its TLD, its dots turned into dashes. It is derived from
+route also gains a **gateway name**, `<name>--<machine>.<gateway-suffix>`: the
+declared host without its TLD, its dots turned into dashes, then **two** dashes and
+the machine label. A host that would make it start with `xn--` has none. It is derived from
 the Bare host only, so a container that loses that host has none. Two hosts that
 derive the same one (`a.b.test` and `a-b.test`) are settled whatever their paths: one
 keeps it, and the other is reported by the watcher and in the `GATEWAY` column of

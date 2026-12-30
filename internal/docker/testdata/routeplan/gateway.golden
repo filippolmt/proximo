@@ -10,15 +10,15 @@ names [traefik.test]
 -- certs/default.pem --
 names []
 -- certs/one.crt --
-names [a-b-studio-01.web.example.com a.b.test]
+names [a-b--studio-01.web.example.com a.b.test]
 -- certs/shop-api.crt --
-names [api-studio-01.web.example.com api.shop.test api.test]
+names [api--studio-01.web.example.com api.shop.test api.test]
 -- certs/shop-web.crt --
 names [web.shop.test web.test]
 -- certs/two.crt --
 names [a-b.test]
 -- certs/zed.crt --
-names [zed-studio-01.web.example.com zed.test]
+names [zed--studio-01.web.example.com zed.test]
 -- proximo-dashboard.yml --
 http:
   routers:
@@ -46,13 +46,13 @@ http:
     proximo-one:
       entryPoints:
         - websecure
-      rule: "Host(`a.b.test`) || Host(`a-b-studio-01.web.example.com`)"
+      rule: "Host(`a.b.test`) || Host(`a-b--studio-01.web.example.com`)"
       service: proximo-one
       tls: {}
     proximo-one-peer:
       entryPoints:
         - peer,proximo
-      rule: "Host(`a-b-studio-01.web.example.com`)"
+      rule: "Host(`a-b--studio-01.web.example.com`)"
       service: proximo-one
       tls: {}
   services:
@@ -66,13 +66,13 @@ http:
     proximo-shop-api:
       entryPoints:
         - websecure
-      rule: "Host(`api.test`) || Host(`api.shop.test`) || Host(`api-studio-01.web.example.com`)"
+      rule: "Host(`api.test`) || Host(`api.shop.test`) || Host(`api--studio-01.web.example.com`)"
       service: proximo-shop-api
       tls: {}
     proximo-shop-api-peer:
       entryPoints:
         - peer,proximo
-      rule: "Host(`api-studio-01.web.example.com`)"
+      rule: "Host(`api--studio-01.web.example.com`)"
       service: proximo-shop-api
       tls: {}
   services:
@@ -114,13 +114,13 @@ http:
     proximo-zed:
       entryPoints:
         - websecure
-      rule: "Host(`zed.test`) || Host(`zed-studio-01.web.example.com`)"
+      rule: "Host(`zed.test`) || Host(`zed--studio-01.web.example.com`)"
       service: proximo-zed
       tls: {}
     proximo-zed-peer:
       entryPoints:
         - peer,proximo
-      rule: "Host(`zed-studio-01.web.example.com`)"
+      rule: "Host(`zed--studio-01.web.example.com`)"
       service: proximo-zed
       tls: {}
   services:
@@ -160,14 +160,14 @@ tls:
       "container": "one",
       "scheme": "https",
       "bare": "a.b.test",
-      "gateway": "a-b-studio-01.web.example.com"
+      "gateway": "a-b--studio-01.web.example.com"
     },
     {
       "container": "shop-api-1",
       "scheme": "https",
       "bare": "api.test",
       "qualified": "api.shop.test",
-      "gateway": "api-studio-01.web.example.com"
+      "gateway": "api--studio-01.web.example.com"
     },
     {
       "container": "proximo-traefik-1",
@@ -183,21 +183,21 @@ tls:
     {
       "container": "zed",
       "scheme": "https",
-      "bare": "zed-studio-01.web.example.com"
+      "bare": "zed--studio-01.web.example.com"
     },
     {
       "container": "zed",
       "scheme": "https",
       "bare": "zed.test",
-      "gateway": "zed-studio-01.web.example.com"
+      "gateway": "zed--studio-01.web.example.com"
     }
   ]
 }
 -- status --
-Backends=1 | Container=two | GatewayNote=the gateway name a-b-studio-01.web.example.com already belongs to one | Host=a-b.test | Share=true | URL=https://a-b.test
-Backends=1 | Container=one | Gateway=a-b-studio-01.web.example.com | Host=a.b.test | Share=true | URL=https://a.b.test
-Backends=1 | Container=shop-api-1 | Gateway=api-studio-01.web.example.com | Host=api.test | Qualified=api.shop.test | Share=true | URL=https://api.test
+Backends=1 | Container=two | GatewayNote=the gateway name a-b--studio-01.web.example.com already belongs to one | Host=a-b.test | Share=true | URL=https://a-b.test
+Backends=1 | Container=one | Gateway=a-b--studio-01.web.example.com | Host=a.b.test | Share=true | URL=https://a.b.test
+Backends=1 | Container=shop-api-1 | Gateway=api--studio-01.web.example.com | Host=api.test | Qualified=api.shop.test | Share=true | URL=https://api.test
 Container=proximo-traefik-1 | Host=traefik.test | URL=https://traefik.test
 Backends=1 | Container=shop-web-1 | Host=web.test | Qualified=web.shop.test | URL=https://web.test
-Backends=1 | Container=zed | Host=zed-studio-01.web.example.com | Share=true | ShareOutside=true | URL=https://zed-studio-01.web.example.com
-Backends=1 | Container=zed | Gateway=zed-studio-01.web.example.com | Host=zed.test | Share=true | URL=https://zed.test
+Backends=1 | Container=zed | Host=zed--studio-01.web.example.com | Share=true | ShareOutside=true | URL=https://zed--studio-01.web.example.com
+Backends=1 | Container=zed | Gateway=zed--studio-01.web.example.com | Host=zed.test | Share=true | URL=https://zed.test

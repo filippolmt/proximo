@@ -393,9 +393,7 @@ host resolver entry per exact name (`internal/dns/gateway.go`), marked as
 proximo's, because the watcher runs in a container and cannot. The names are
 synced after every converge. One whose container is starting is included, and one
 whose container stopped is kept, so a restart asks for no password; all go when the
-machine label or the suffix changes, at the next `up`, and at `uninstall`. Each entry
-records the `-<machine>.<gateway-suffix>` it was derived with, because the text of a
-name cannot tell: one of `studio-01` also ends like one of a machine called `01`.
+machine label or the suffix changes, at the next `up`, and at `uninstall`.
 
 ### The peer DNS service
 

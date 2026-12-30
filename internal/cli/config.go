@@ -108,6 +108,12 @@ func newConfigGatewaySuffixCmd() *cobra.Command {
 			if strings.HasSuffix("."+s, "."+cfg.TLD) {
 				return fmt.Errorf("invalid gateway suffix %q: proximo answers every name under .%s on this machine, so none under it would reach the gateway", s, cfg.TLD)
 			}
+			// Saved before two dashes in a row were refused.
+			if cfg.Machine != "" {
+				if _, err := config.NormalizeMachine(cfg.Machine); err != nil {
+					return err
+				}
+			}
 			return savePeerValue(cmd, "gateway-suffix", s, func(c *config.Config) { c.GatewaySuffix = s }, config.GatewayRule)
 		},
 	}

@@ -82,7 +82,7 @@ A shared route is opened by one of two kinds of name, and a machine can have bot
 
 | | [Gateway name](#sharing-through-a-gateway) | Peer name |
 | --- | --- | --- |
-| Example | `api-studio-01.web.example.com` | `api.studio-01.mesh.internal` |
+| Example | `api--studio-01.web.example.com` | `api.studio-01.mesh.internal` |
 | The team runs | an HTTPS reverse proxy on the mesh, with a public wildcard certificate | a certificate authority kept offline ([the team root](#the-team-root-and-the-intermediates)) |
 | A colleague installs | nothing but the mesh client | proximo, and the team root in their trust store |
 | Each sharing machine needs | a label and an address | those, and a signed intermediate |
@@ -101,7 +101,7 @@ that can reach them. proximo names no product and never talks to it. It must:
 
 1. Present a certificate the colleagues' browsers already trust for
    `*.<gateway-suffix>`, typically a wildcard from a public CA.
-2. Have one entry per page, `<name>-<machine>.<gateway-suffix>`, that forwards to
+2. Have one entry per page, `<name>--<machine>.<gateway-suffix>`, that forwards to
    `<address>` of that machine on port 443, over HTTPS.
 3. **Pass the `Host` header through.** proximo routes on it.
 4. **Not verify the certificate** of the machine, which its local CA signs.
@@ -119,9 +119,6 @@ proximo config address <mesh-ip>
 proximo config gateway-suffix web.example.com
 proximo up
 ```
-
-No machine label may end with a dash and another one: `api-studio` on `01` and `api`
-on `studio-01` would derive the same name, and proximo sees one machine only.
 
 With Docker Desktop on macOS, port 443 opens on the mesh address only with one of its
 settings turned on

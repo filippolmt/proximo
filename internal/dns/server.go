@@ -19,7 +19,7 @@ type Server struct {
 	// TLD is the routed top-level domain without a leading dot (e.g. "test").
 	TLD string
 	// GatewayTail, when set, is how this machine's gateway names end
-	// (-<machine>.<suffix>): they are answered as the TLD is. The host sends here
+	// (--<machine>.<suffix>): they are answered as the TLD is. The host sends here
 	// only the ones it has a resolver file for.
 	GatewayTail string
 	// Addr is the listen address (e.g. ":5353").

@@ -15,11 +15,13 @@ var testGateway = ShareNames{Machine: "studio-01", GatewaySuffix: "web.example.c
 
 func TestGatewayName(t *testing.T) {
 	for host, want := range map[string]string{
-		"api.test":    "api-studio-01.web.example.com",
-		"API.v2.test": "api-v2-studio-01.web.example.com",
+		"api.test":    "api--studio-01.web.example.com",
+		"API.v2.test": "api-v2--studio-01.web.example.com",
 		// Outside the TLD, and longer than one label can be.
 		"api.example.com":                 "",
 		strings.Repeat("a", 60) + ".test": "",
+		"xn.test":                         "",
+		"xn--caf-dma.test":                "",
 	} {
 		if got, ok := testGateway.GatewayName(host, "test"); got != want || ok != (want != "") {
 			t.Errorf("GatewayName(%s) = %q, %v; want %q", host, got, ok, want)
@@ -29,6 +31,10 @@ func TestGatewayName(t *testing.T) {
 		if got, ok := p.GatewayName("api.test", "test"); ok {
 			t.Errorf("%+v derives %q", p, got)
 		}
+	}
+	one, _ := ShareNames{Machine: "01", GatewaySuffix: "web.example.com"}.GatewayName("api-studio.test", "test")
+	if two, _ := testGateway.GatewayName("api.test", "test"); one == two {
+		t.Errorf("two machines derive %q", one)
 	}
 	if n, ok := testGateway.PeerName("api.test", "test"); ok {
 		t.Errorf("a peer name without a Peer suffix: %q", n)
@@ -79,7 +85,7 @@ func TestGatewayRoutes(t *testing.T) {
 		app("one", proximoHostsLabel, "a.b.test", port, "80", proximoShareLabel, "true"),
 		app("two", proximoHostsLabel, "a-b.test", port, "80", proximoShareLabel, "true"),
 		// Declares the name outright: it is not listed twice.
-		app("zed", proximoHostsLabel, "zed.test, zed-studio-01.web.example.com", port, "80", proximoShareLabel, "true"),
+		app("zed", proximoHostsLabel, "zed.test, zed--studio-01.web.example.com", port, "80", proximoShareLabel, "true"),
 	)...)
 	checkGolden(t, "gateway", d.pass(t, w, testGateway))
 
@@ -106,7 +112,7 @@ func TestGatewayAloneRunsTheRelayAlone(t *testing.T) {
 		t.Error("want the peer relay and no peer DNS service")
 	}
 	dir, _ := StackDir()
-	if env := string(mustRead(t, filepath.Join(dir, ".env"))); !strings.Contains(env, "\nPROXIMO_GATEWAY_TAIL=-studio-01.web.example.com\n") {
+	if env := string(mustRead(t, filepath.Join(dir, ".env"))); !strings.Contains(env, "\nPROXIMO_GATEWAY_TAIL=--studio-01.web.example.com\n") {
 		t.Errorf(".env does not name the gateway:\n%s", env)
 	}
 }
@@ -130,19 +136,19 @@ func TestGatewayNameBelongsToOneApp(t *testing.T) {
 	for _, r := range routes {
 		got[r.Container] = r
 	}
-	if d := got["dash"]; d.Gateway != "a-b-studio-01.web.example.com" || d.GatewayNote != "" {
+	if d := got["dash"]; d.Gateway != "a-b--studio-01.web.example.com" || d.GatewayNote != "" {
 		t.Errorf("the first claimant: %q, %q", d.Gateway, d.GatewayNote)
 	}
-	if d := got["dot"]; d.Gateway != "" || d.GatewayNote != "the gateway name a-b-studio-01.web.example.com already belongs to dash" {
+	if d := got["dot"]; d.Gateway != "" || d.GatewayNote != "the gateway name a-b--studio-01.web.example.com already belongs to dash" {
 		t.Errorf("the other host: %q, %q", d.Gateway, d.GatewayNote)
 	}
 	for _, c := range []string{"site", "site-api"} {
-		if r := got[c]; r.Gateway != "site-studio-01.web.example.com" || r.GatewayNote != "" {
+		if r := got[c]; r.Gateway != "site--studio-01.web.example.com" || r.GatewayNote != "" {
 			t.Errorf("%s: %q, %q", c, r.Gateway, r.GatewayNote)
 		}
 	}
 	// Not served yet, and already listed for the host resolver.
-	if s := got["slow"]; s.Kind() != RowFlagged || !slices.Contains(GatewayNames(routes), "slow-studio-01.web.example.com") {
+	if s := got["slow"]; s.Kind() != RowFlagged || !slices.Contains(GatewayNames(routes), "slow--studio-01.web.example.com") {
 		t.Errorf("a starting container: %+v in %v", s, GatewayNames(routes))
 	}
 }

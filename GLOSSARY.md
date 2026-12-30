@@ -151,7 +151,7 @@ _Avoid_: public domain, zone
 
 **Gateway name**:
 The name a shared route answers on through the gateway,
-`<name>-<machine>.<gateway-suffix>`, derived from its Bare host. On the machine that
+`<name>--<machine>.<gateway-suffix>`, derived from its Bare host. On the machine that
 shares it, it resolves to the loopback.
 _Avoid_: public name, external URL, share link
 

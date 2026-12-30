@@ -5,8 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"maps"
 	"os"
+	"slices"
+	"strings"
 
 	"github.com/filippolmt/proximo/internal/config"
 	"github.com/filippolmt/proximo/internal/dns"
@@ -63,7 +64,7 @@ func updateGatewayNames(ctx context.Context, cfg config.Config) error {
 		served = docker.GatewayNames(routes)
 	}
 	want := wantedGatewayNames(installed, served, tail)
-	if maps.Equal(want, installed) {
+	if slices.Equal(want, installed) {
 		return nil
 	}
 	platform.SudoPrime("resolve this machine's gateway names locally")
@@ -73,21 +74,16 @@ func updateGatewayNames(ctx context.Context, cfg config.Config) error {
 // gatewayRoutes is swapped in tests.
 var gatewayRoutes = docker.Routes
 
-// wantedGatewayNames is served plus every installed name derived with the same
-// tail, "" without a gateway: a stopped container keeps its name, so a restart
-// never asks for the password again.
-func wantedGatewayNames(installed map[string]string, served []string, tail string) map[string]string {
-	want := map[string]string{}
-	if tail == "" {
-		return want
-	}
-	for n, t := range installed {
-		if t == tail {
-			want[n] = tail
+// wantedGatewayNames is served plus every installed name that is still this
+// machine's, tail being how those end and "" without a gateway: a stopped
+// container keeps its name, so a restart never asks for the password again.
+func wantedGatewayNames(installed, served []string, tail string) []string {
+	want := slices.Clone(served)
+	for _, n := range installed {
+		if tail != "" && strings.HasSuffix(n, tail) && !slices.Contains(want, n) {
+			want = append(want, n)
 		}
 	}
-	for _, n := range served {
-		want[n] = tail
-	}
+	slices.Sort(want)
 	return want
 }

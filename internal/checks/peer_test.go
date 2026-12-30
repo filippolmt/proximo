@@ -367,7 +367,7 @@ func TestGatewayNames(t *testing.T) {
 	}
 	env.Peer.Address = "100.89.88.2"
 	env.Routes = func(context.Context) ([]docker.Route, error) {
-		return []docker.Route{{Container: "api", Host: "api.test", Share: true, Gateway: "api-studio-01.web.example.com"}}, nil
+		return []docker.Route{{Container: "api", Host: "api.test", Share: true, Gateway: "api--studio-01.web.example.com"}}, nil
 	}
 	var asked string
 	env.TLSHandshake = func(_ context.Context, addr, name string) error {
@@ -385,7 +385,7 @@ func TestGatewayNames(t *testing.T) {
 			t.Errorf("%s = %+v", id, got[id])
 		}
 	}
-	if asked != "proximo-doctor-studio-01.web.example.com" {
+	if asked != "proximo-doctor--studio-01.web.example.com" {
 		t.Errorf("the relay was asked for %q", asked)
 	}
 
