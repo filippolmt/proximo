@@ -105,7 +105,11 @@ Once per machine, in this order:
    tools/team-ca/team-ca.sh sign mesh.internal studio-01 team-root.crt team-root.key machine.csr > intermediate.crt
    ```
 
-4. Install what comes back, then start:
+4. With Docker Desktop on macOS, first turn on **Allow privileged port forwarding to
+   external machines** in **Settings > Advanced**: without it, port 443 cannot open on
+   the mesh address
+   ([what it exposes](troubleshooting.md#proximo-does-not-answer-on-the-mesh-address)).
+   Install what comes back, then start:
 
    ```sh
    proximo config intermediate intermediate.crt
