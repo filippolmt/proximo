@@ -278,7 +278,8 @@ services:
   logs a warning (see
   [where to read watcher warnings](troubleshooting.md#where-to-read-watcher-warnings)).
 - The most specific (longest) prefix wins automatically — `/api/v2` beats `/api`
-  beats a bare host — so you never tune Traefik priorities by hand.
+  beats a bare host, however many names that one has — so you never tune Traefik
+  priorities by hand.
 - `proximo.path.strip=true` removes the matched prefix before the request reaches
   the backend (off by default, since many backends expect the full path).
 - A bare container with no `proximo.path` (the `frontend` above) keeps matching
@@ -481,7 +482,9 @@ certificate anyway. The label is ignored, with a watcher warning and a
 > machine's machine label, Peer suffix, team root and intermediate being
 > configured, and on the mesh being up — none of which the label controls.
 
-With any of the four missing, proximo emits no peer route: the label is set,
+On a machine with a [gateway](sharing.md#sharing-through-a-gateway), its gateway name
+needs only the machine label and the address. With any of the four missing, proximo
+emits no route for the peer names: the label is set,
 correctly honoured, and the route does not answer on its peer names.
 `proximo status` says which value is missing. With the mesh down, proximo
 cannot tell, and says nothing.

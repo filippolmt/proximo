@@ -136,7 +136,7 @@ type routedContainer struct {
 	path         string            // proximo.path prefix scoping the routes ("" = match all paths)
 	strip        bool              // true when proximo.path.strip removes the prefix before the backend
 	internal     bool              // routed to a Traefik internal service (api@internal): no backend port is resolved
-	priority     int               // the dashboard's router priority, when a deny router can match its host, named or not; 0 leaves Traefik's default
+	priority     int               // the routers' priority, 0 for Traefik's default: a path route's rank (rankPaths), or the dashboard's when a deny router can match its host
 	inspect      bool              // true when proximo.inspect routes this container through the Inspection hop
 	mw           middlewareSet     // curated proximo middlewares (auth/cors/headers) attached to the router
 	tcpPorts     []int             // TCP backend ports (proximo.tcp.port/.ports); non-empty makes the container TCP-routed instead of HTTP
@@ -727,15 +727,18 @@ func portFromExposed(ports network.PortSet) (port, count int, ok bool) {
 // to safe charsets before reaching here, so templating them into the rule is
 // safe. The host alternation is parenthesized when a prefix is present so the
 // `&&` binds across all hosts (`(Host(a) || Host(b)) && PathPrefix(/p)`).
-func routerRule(rc routedContainer) string { return hostRule(rc.localHosts(), rc.path) }
+func routerRule(rc routedContainer) string { return hostRule(rc.hosts, rc.path) }
 
-// localHosts are the names the route answers on to this machine: its hosts, and
-// its gateway names, which the gateway cannot carry back to the machine that
-// serves them (docs/adr/0015).
+// localHosts are the names the local CA signs for the route: its hosts, and its
+// gateway names, which the gateway cannot carry back to the machine that serves
+// them (docs/adr/0015).
 func (rc routedContainer) localHosts() []string { return union(rc.hosts, rc.gateway) }
 
 // sharedHosts are the names the route answers on over the mesh.
 func (rc routedContainer) sharedHosts() []string { return union(rc.peer, rc.gateway) }
+
+// sharedHTTP reports a route that proximo.share applies to.
+func (rc routedContainer) sharedHTTP() bool { return rc.share && !rc.isTCP() && !rc.internal }
 
 func union(a, b []string) []string {
 	out := slices.Clone(a)
@@ -767,7 +770,7 @@ func hostRule(hosts []string, path string) string {
 // renderRouter renders the Traefik dynamic config (HTTP router + service) for a
 // single proximo-routed container. Hosts are validated to a hostname charset
 // before reaching here, so templating them into the rule is safe. When rc.path
-// is set the router rule gains a PathPrefix matcher and a prefix-length priority
+// is set the router rule gains a PathPrefix matcher and a priority
 // so the most specific prefix wins; when rc.strip is also set a StripPrefix
 // middleware removes the prefix before the backend. When rc.redirect is set it
 // additionally emits a web-entrypoint router (same rule) attached to a
@@ -808,15 +811,12 @@ func renderRouter(rc routedContainer) []byte {
 	var b strings.Builder
 	// writeRuleAndService emits the rule, prefix-length priority, and service —
 	// shared verbatim by the HTTPS routers and the optional web (redirect)
-	// router. Priority from prefix byte length makes the most specific prefix
-	// win, and keeps a bare host (no priority => Traefik default) below any
-	// PathPrefix.
+	// router. rankPaths decides the priority of a path route; a bare host has none
+	// and keeps Traefik's default.
 	writeRuleAndService := func(rule string) {
 		fmt.Fprintf(&b, "      rule: %q\n", rule)
-		if rc.path != "" {
-			fmt.Fprintf(&b, "      priority: %d\n", len(rc.path))
-		} else if rc.priority != 0 {
-			fmt.Fprintf(&b, "      priority: %d\n", rc.priority)
+		if priority := max(rc.priority, len(rc.path)); priority != 0 {
+			fmt.Fprintf(&b, "      priority: %d\n", priority)
 		}
 		fmt.Fprintf(&b, "      service: %s\n", service)
 	}
@@ -850,6 +850,11 @@ func renderRouter(rc routedContainer) []byte {
 		writeRuleAndService(rule)
 		b.WriteString("      middlewares:\n")
 		fmt.Fprintf(&b, "        - %s\n", redirectID)
+	}
+	// A router of its own: in the local one, the longer rule would change which
+	// requests for the TLD it wins.
+	if len(rc.gateway) > 0 {
+		writeTLSRouter(id+"-gateway", "websecure", hostRule(rc.gateway, rc.path))
 	}
 	if shared := rc.sharedHosts(); len(shared) > 0 {
 		writeTLSRouter(id+"-peer", peerEntryPoint, hostRule(shared, rc.path))

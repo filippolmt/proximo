@@ -46,7 +46,13 @@ http:
     proximo-one:
       entryPoints:
         - websecure
-      rule: "Host(`a.b.test`) || Host(`a-b--studio-01.web.example.com`)"
+      rule: "Host(`a.b.test`)"
+      service: proximo-one
+      tls: {}
+    proximo-one-gateway:
+      entryPoints:
+        - websecure
+      rule: "Host(`a-b--studio-01.web.example.com`)"
       service: proximo-one
       tls: {}
     proximo-one-peer:
@@ -66,7 +72,13 @@ http:
     proximo-shop-api:
       entryPoints:
         - websecure
-      rule: "Host(`api.test`) || Host(`api.shop.test`) || Host(`api--studio-01.web.example.com`)"
+      rule: "Host(`api.test`) || Host(`api.shop.test`)"
+      service: proximo-shop-api
+      tls: {}
+    proximo-shop-api-gateway:
+      entryPoints:
+        - websecure
+      rule: "Host(`api--studio-01.web.example.com`)"
       service: proximo-shop-api
       tls: {}
     proximo-shop-api-peer:
@@ -115,6 +127,12 @@ http:
       entryPoints:
         - websecure
       rule: "Host(`zed.test`) || Host(`zed--studio-01.web.example.com`)"
+      service: proximo-zed
+      tls: {}
+    proximo-zed-gateway:
+      entryPoints:
+        - websecure
+      rule: "Host(`zed--studio-01.web.example.com`)"
       service: proximo-zed
       tls: {}
     proximo-zed-peer:

@@ -387,7 +387,7 @@ changed, `doctor` because there is something to do about it.
 
 A `PEER` column appears
 **only when at least one route carries `proximo.share`**, the way `MIDDLEWARES`
-appears only when needed. Order: `CONTAINER | URL | PEER | MIDDLEWARES`. The cell
+appears only when needed. Order: `CONTAINER | URL | PEER | GATEWAY | MIDDLEWARES`. The cell
 mirrors the `URL` cell — the Bare peer name with `https://`, the Qualified one
 bare after `  + `:
 
@@ -840,6 +840,8 @@ proximo config tld internal    # containers become reachable at <name>.internal
   the value is lowercased).
 - `.local` is **rejected** — it is reserved for mDNS (Bonjour/Avahi) and
   overriding it breaks real `.local` devices on your network.
+- A TLD that would cover the configured Peer suffix or Gateway suffix is **refused**:
+  proximo would answer the names of colleagues with this machine.
 - No-op (with a message) when the TLD is already set.
 
 Default TLD is `.test` (reserved by RFC 6761, never collides with mDNS).
@@ -1214,7 +1216,8 @@ proximo uninstall
    and changes nothing. When the `docker` command is gone, it warns that the
    stack was not stopped and goes on: with an engine that still runs, remove the
    containers, networks and images of the Compose project `proximo` yourself.
-2. Remove the host resolver config for the TLD (and reload the resolver on
+2. Remove the host resolver config for the TLD and for the
+   [gateway names](sharing.md#sharing-through-a-gateway) (and reload the resolver on
    Linux).
 3. Remove CA trust from the NSS and system stores.
 4. Remove the [agent Skill](skill.md) copies proximo installed and left

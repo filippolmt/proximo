@@ -847,7 +847,8 @@ there the command the Detail prints:
 - `peer-dns`: `dig @<address> -p 5354 proximo-doctor.<machine>.<suffix> +short`
   prints `<address>`.
 - `peer-relay`: `openssl s_client -connect <address>:443 -servername
-  proximo-doctor.<machine>.<suffix>` prints a certificate.
+  proximo-doctor.<machine>.<suffix>` prints a certificate. With a gateway and no Peer
+  suffix the name is `proximo-doctor--<machine>.<gateway-suffix>`.
 
 No answer there is a real failure: `proximo down`, then `proximo up`, starts the
 service afresh.

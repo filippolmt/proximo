@@ -20,9 +20,9 @@ import (
 const proximoShareLabel = "proximo.share"
 
 // The peer material the CLI copies into the stack's ca directory, beside the
-// local CA, when — and only when — every value the peer router needs is
-// configured. Its absence is the unconfigured machine: the watcher reads
-// nothing, emits no peer router and issues no peer leaf.
+// local CA: the names alone (peer.json) for a gateway, the certificate and key too
+// once every value peer names need is configured. Its absence is the unconfigured
+// machine: the watcher reads nothing, emits no peer router and issues no peer leaf.
 const (
 	peerFile             = "peer.json"
 	peerIntermediateFile = "intermediate.pem"
@@ -33,6 +33,7 @@ const (
 // label, the Peer suffix and the Gateway suffix, each suffix empty when it is
 // not configured. The zero value derives nothing.
 type ShareNames struct {
+	// "suffix" is what a watcher of an earlier version reads.
 	Machine       string `json:"machine"`
 	PeerSuffix    string `json:"suffix,omitempty"`
 	GatewaySuffix string `json:"gateway,omitempty"`
@@ -170,7 +171,8 @@ func (m *shareMaterial) Names() ShareNames {
 }
 
 // loadShareMaterial reads the peer material from the stack's ca directory, or
-// returns nil when any of it is absent or unreadable: the unconfigured machine.
+// returns nil without a readable peer.json: the unconfigured machine. A missing
+// certificate or key withdraws the peer names, and leaves the gateway names.
 func loadShareMaterial(caDir string) *shareMaterial {
 	raw, err := os.ReadFile(filepath.Join(caDir, peerFile))
 	if err != nil {

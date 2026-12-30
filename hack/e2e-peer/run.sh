@@ -73,6 +73,15 @@ services:
   unshared:
     image: traefik/whoami
     labels: [proximo.hosts=unshared.test]
+  # One host, two apps: the path must win over the shared root on every entrypoint.
+  root:
+    image: traefik/whoami
+    environment: [WHOAMI_NAME=root]
+    labels: [proximo.hosts=split.test, proximo.share=true]
+  path:
+    image: traefik/whoami
+    environment: [WHOAMI_NAME=path]
+    labels: [proximo.hosts=split.test, proximo.share=true, proximo.path=/docs]
   tcp:
     image: traefik/whoami
     labels: [proximo.hosts=tcp.test, proximo.tcp.port=80]
@@ -141,6 +150,8 @@ verify() {
 	for h in unshared tcp native native-tcp; do
 		served "$h.test on the loopback" '^Hostname: ' local_get "$h.test"
 	done
+	served "split.test on the loopback" '^Name: root$' local_get split.test /
+	served "split.test/docs on the loopback, from its own container" '^Name: path$' local_get split.test /docs
 	served "the dashboard on the loopback" '"routers"' local_get traefik.test /api/rawdata
 	served "Traefik has read the HTTP router naming the peer entrypoint" '"named@docker"' \
 		local_get traefik.test /api/http/routers/named@docker
@@ -197,6 +208,9 @@ esac
 gateway_get() { relay_get "$address" -k "https://$address/" -H "Host: $1"; }
 name=shared--studio-01.$gateway
 served "$name to the gateway" "^Host: $name" gateway_get "$name"
+served "the root of a split host to the gateway" '^Name: root$' gateway_get "split--studio-01.$gateway"
+served "its path to the gateway, from its own container" '^Name: path$' \
+	relay_get "$address" -k "https://$address/docs" -H "Host: split--studio-01.$gateway"
 refused "a peer name, withdrawn" "$address" / -H "Host: shared.$peer"
 refused "an unshared route's gateway name" "$address" / -H "Host: unshared--studio-01.$gateway"
 refused "an unshared route" "$address" / -H 'Host: unshared.test'

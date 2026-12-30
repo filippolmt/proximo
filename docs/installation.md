@@ -112,6 +112,11 @@ Everything below is created by `install` and removed by `uninstall`.
 | **macOS** | `/etc/resolver/<tld>` → `nameserver 127.0.0.1` + `port 5354` | CA added to the system keychain trust store + NSS DBs (if any) |
 | **Linux** | `/etc/systemd/resolved.conf.d/proximo-<tld>.conf` → `DNS=127.0.0.1:5354`, `Domains=~<tld>`, then `systemd-resolved` is restarted | CA added to the system trust store + NSS DBs via `certutil` |
 
+On a machine that shares through a [gateway](sharing.md#sharing-through-a-gateway),
+`install` and `up` also write a resolver entry for each gateway name, and `uninstall`
+removes them: a file named after it in `/etc/resolver` on macOS,
+`/etc/systemd/resolved.conf.d/proximo.gateway.conf` for all of them on Linux.
+
 On a machine with a team root configured ([sharing](sharing.md)), `install`
 also adds the team root to the same system and NSS stores, as a second anchor
 under names of its own (`proximo-team-root.crt` on Linux, the `proximo team root`

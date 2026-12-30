@@ -152,3 +152,47 @@ func TestGatewayNameBelongsToOneApp(t *testing.T) {
 		t.Errorf("a starting container: %+v in %v", s, GatewayNames(routes))
 	}
 }
+
+// A traefik.* rule keeps a gateway name it matches, on whichever container it is.
+func TestGatewayNameClaimedByANativeRule(t *testing.T) {
+	startDaemon(t, testWatcher(t), nil, append(stackServices(),
+		app("api", proximoHostsLabel, "api.test", proximoPortLabel, "80", proximoShareLabel, "true"),
+		app("hybrid", proximoHostsLabel, "h.test", proximoPortLabel, "80", "traefik.enable", "true",
+			"traefik.http.routers.r.rule", "Host(`api--studio-01.web.example.com`)"),
+	)...)
+	routes, err := Routes(t.Context(), "test", testGateway)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, r := range routes {
+		if r.Host == "api.test" && (r.Gateway != "" || !strings.Contains(r.GatewayNote, "traefik.* rule on hybrid")) {
+			t.Errorf("api: %q, %q", r.Gateway, r.GatewayNote)
+		}
+	}
+}
+
+// A path beats the whole host on every entrypoint, however long the names make the
+// other rule, and sharing changes nothing about the rule for the TLD.
+func TestPathOutranksTheWholeHost(t *testing.T) {
+	cs := func(share string) []container.Summary {
+		return append(stackServices(),
+			app("root", proximoHostsLabel, "site.test", proximoPortLabel, "80", proximoShareLabel, share),
+			app("sub", proximoHostsLabel, "site.test", proximoPortLabel, "80", proximoPathLabel, "/a"),
+			app("subsub", proximoHostsLabel, "site.test", proximoPortLabel, "80", proximoPathLabel, "/a/b"))
+	}
+	rule := map[string]string{}
+	for _, share := range []string{"false", "true"} {
+		by := map[string]routedContainer{}
+		for _, rc := range planOf(t, testGateway, cs(share)...).routes {
+			by[rc.name] = rc
+		}
+		longest := max(len(routerRule(by["root"])), len(hostRule(by["root"].sharedHosts(), "")))
+		if a, b := by["sub"].priority, by["subsub"].priority; a <= longest || b <= a {
+			t.Errorf("share=%s: priorities %d and %d, over a rule of %d", share, a, b, longest)
+		}
+		rule[share] = routerRule(by["root"])
+	}
+	if rule["true"] != rule["false"] {
+		t.Errorf("sharing changes the local rule: %s, then %s", rule["false"], rule["true"])
+	}
+}

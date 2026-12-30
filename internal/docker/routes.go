@@ -138,9 +138,9 @@ func (r Route) Display() string {
 // Routes lists the effective routing state `proximo status` reports: the rows of
 // the plan the watcher applies (planRoutes), without its warnings — status stays
 // quiet. Only the watcher hashes passwords, so a route withheld for a failed
-// hash is not flagged here. peer is this machine's peer names when its shared
-// routes are served on them, and the zero value otherwise.
-func Routes(ctx context.Context, tld string, peer ShareNames) ([]Route, error) {
+// hash is not flagged here. names is what this machine's shared routes
+// are served on, and the zero value when they are not.
+func Routes(ctx context.Context, tld string, names ShareNames) ([]Route, error) {
 	cli, err := newClient()
 	if err != nil {
 		return nil, err
@@ -151,7 +151,7 @@ func Routes(ctx context.Context, tld string, peer ShareNames) ([]Route, error) {
 	if err != nil {
 		return nil, err
 	}
-	return planRoutes(ctx, cli.ContainerInspect, res.Items, tld, peer).rows, nil
+	return planRoutes(ctx, cli.ContainerInspect, res.Items, tld, names).rows, nil
 }
 
 // observedRoutes lists the containers proximo observes without routing: the ones
@@ -186,17 +186,17 @@ func observedRoutes(cs []container.Summary) []Route {
 // per host a route did not get. A Collision is reported, never silently
 // resolved — a loser absent from the listing is exactly how the condition used
 // to hide.
-func servedRoutes(resolved routeResolution, tld string, peer ShareNames) []Route {
+func servedRoutes(resolved routeResolution, tld string, names ShareNames) []Route {
 	// peerName is "" whenever the route is not served on its peer names.
 	peerName := func(rc routedContainer, h string) string {
 		if !rc.share || h == "" {
 			return ""
 		}
-		n, _ := peer.PeerName(h, tld)
+		n, _ := names.PeerName(h, tld)
 		return n
 	}
 	gatewayName := func(rc routedContainer, h string) string {
-		if n, ok := peer.GatewayName(h, tld); ok && slices.Contains(rc.gateway, n) {
+		if n, ok := names.GatewayName(h, tld); ok && slices.Contains(rc.gateway, n) {
 			return n
 		}
 		return ""

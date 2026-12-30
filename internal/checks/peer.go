@@ -54,6 +54,8 @@ func peerSkip(env Env, service string) (Result, bool) {
 	switch sharing := sharingOf(env); {
 	case slices.Contains(sharing.PeerServices(), service):
 		return Result{}, true
+	case service == docker.PeerRelay.Role:
+		return Skipped("machine, a peer-suffix or gateway-suffix, or a usable address is not configured"), false
 	case service != "":
 		return Skipped("machine, peer-suffix or a usable address is not configured"), false
 	case sharing.State < docker.SharingNamesKnown:

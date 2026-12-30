@@ -59,7 +59,7 @@ http:
       entryPoints:
         - websecure
       rule: "(Host(`api.test`) || Host(`api.shop.test`)) && PathPrefix(`/docs`)"
-      priority: 5
+      priority: 48
       service: proximo-shop-docs
       tls: {}
   services:

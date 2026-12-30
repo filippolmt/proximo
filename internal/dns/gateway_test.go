@@ -73,21 +73,36 @@ func TestSyncGatewayLinux(t *testing.T) {
 	if got, err := gatewayNamesLinux(); err != nil || !slices.Equal(got, names) {
 		t.Errorf("names = %v, %v", got, err)
 	}
-	// A systemd-resolved that did not restart still sends the names here: they
-	// stay listed, so the next sync tries again.
-	if err := syncGatewayLinux(&fileRunner{sudoErr: errors.New("boom")}, nil); err == nil {
+	origResolved := requireResolved
+	requireResolved = func() error { return nil }
+	t.Cleanup(func() { requireResolved = origResolved })
+	// A systemd-resolved that did not restart does not know the new name: it is
+	// not listed, so the next sync tries again.
+	failing := &fileRunner{sudoErr: errors.New("boom")}
+	if err := syncGatewayLinux(failing, append(names, "c--m.example.com")); err == nil {
 		t.Error("a failed restart is not reported")
 	}
 	if got, err := gatewayNamesLinux(); err != nil || !slices.Equal(got, names) {
 		t.Errorf("after a failed restart: names = %v, %v", got, err)
 	}
-	r := &fileRunner{}
-	if err := syncGatewayLinux(r, nil); err != nil || r.sudo != 1 {
-		t.Errorf("removal: %v, %d restarts", err, r.sudo)
+	// Removing is another matter: a second uninstall must get past it.
+	if err := syncGatewayLinux(failing, nil); err == nil {
+		t.Error("a failed restart is not reported on removal")
 	}
-	// Nothing to undo: no restart of a systemd-resolved that may not be there.
-	if err := syncGatewayLinux(r, nil); err != nil || r.sudo != 1 {
-		t.Errorf("second removal: %v, %d restarts", err, r.sudo)
+	if err := syncGatewayLinux(failing, nil); err != nil {
+		t.Errorf("second removal: %v", err)
+	}
+	// Nor is there anything to restart when systemd-resolved is gone.
+	if err := os.WriteFile(gatewayDropIn(), []byte(gatewayFileLinux(names)), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	requireResolved = func() error { return ErrNoSystemdResolved }
+	r := &fileRunner{}
+	if err := syncGatewayLinux(r, nil); err != nil || r.sudo != 0 {
+		t.Errorf("removal without systemd-resolved: %v, %d restarts", err, r.sudo)
+	}
+	if got, _ := gatewayNamesLinux(); len(got) != 0 {
+		t.Errorf("left behind: %v", got)
 	}
 }
 

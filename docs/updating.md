@@ -32,8 +32,9 @@ proximo update
 
 - **Idempotent** — when the stack already matches the CLI it reports
   "up to date" and recreates nothing.
-- **Never needs sudo** — it performs only Docker operations (no resolver/CA
-  changes), so it is the safe escape hatch for any stack problem.
+- **Needs no sudo** — it performs only Docker operations, with one exception: on a
+  machine that shares through a [gateway](sharing.md#sharing-through-a-gateway), a new
+  name asks for a password, and without one is a warning. So it is the safe escape hatch for any stack problem.
 - **Soft no-op** — when Docker is unreachable or no stack is running it prints
   that the update will apply on the next `proximo up` and exits 0, so it is safe
   to call from automation.

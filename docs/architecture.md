@@ -98,7 +98,7 @@ services speaking a label contract it has never seen
 | Service | Image | Role |
 | --- | --- | --- |
 | **traefik** | `traefik:v3.8.x` (patch pinned in `internal/docker/assets/docker-compose.yml`) | Reverse proxy. Published on the loopback only ([ADR 0014](adr/0014-the-stack-listens-on-the-loopback.md)): terminates HTTPS on `127.0.0.1:443`, listens on `127.0.0.1:80` (no redirect by default — a host opts in with `proximo.redirect`), routes by `Host`. Two providers: the **Docker provider** (native `traefik.*` labels) and the **file provider** watching `/etc/traefik/dynamic`. Its built-in **dashboard** (`api.dashboard`, read-only — `api.insecure` stays off) is served at `https://traefik.<tld>`. |
-| **dns** | `proximo` (`dnsserver`) | Wildcard DNS server (`miekg/dns`). Answers `*.<tld>` → `127.0.0.1`, forwards everything else upstream. Published on `127.0.0.1:5354/udp`. |
+| **dns** | `proximo` (`dnsserver`) | Wildcard DNS server (`miekg/dns`). Answers `*.<tld>` and this machine's [gateway names](#gateway-names) → `127.0.0.1`, forwards everything else upstream. Published on `127.0.0.1:5354/udp`. |
 | **watcher** | `proximo` (`watcher`) | Reads container labels, writes Traefik dynamic config + per-container certificates, and attaches Traefik and the inspector to backend networks. Records [Incidents](observability.md#incidents--what-the-runtime-declared) from the Docker event stream and publishes them on a loopback-only read API for `proximo errors`. Keeps the [effective-route inventory](cli.md#proximo-config-inventory-dir) in `~/.proximo/data/inventory`. Mounts the Docker socket and the CA. |
 | **inspector** | `proximo` (`inspector`) | The [Inspection](observability.md#inspection--what-the-browser-saw) hop. In the request path only for containers labelled `proximo.inspect`; idle otherwise. Publishes a loopback-only read API for `proximo errors` and holds Exchanges in memory, never on disk. |
 | **peer-dns** | `proximo` (`dnsserver`) | Only on a machine that [shares](sharing.md): answers this machine's peer subtree on its mesh address, `<address>:5354`, and refuses every other name. Profile-gated and not a core service — see [the peer DNS service](#the-peer-dns-service). |
@@ -134,6 +134,7 @@ The DNS server (`internal/dns`) is intentionally tiny:
 - A query for the TLD or any subdomain of it (`app.test`, `api.test`) →
   authoritative `A` record `127.0.0.1`. Non-`A` types return `NOERROR` with no
   records (the TLD is IPv4 loopback only).
+- The same for this machine's [gateway names](#gateway-names), when it has any.
 - Every other query is forwarded to an upstream resolver (Cloudflare/Google by
   default).
 
@@ -148,7 +149,8 @@ at it:
   restarted.
 
 Because DNS answers `*.<tld>`, **which hostnames exist is driven entirely by the
-labels you set** — there is no per-host DNS registration.
+labels you set** — there is no per-host DNS registration. Gateway names are the
+exception: they live outside the TLD, so the host resolver gets one entry for each.
 
 ## TLS and trust
 
@@ -381,9 +383,11 @@ Gateway suffix, and nothing of the above.
 
 *[ADR 0015](adr/0015-a-shared-route-answers-on-a-gateway-name.md).*
 
-A shared route's gateway names join two routers. On the peer entrypoint they are
-what the team's gateway asks for, through the peer relay; on `websecure`, with SANs
-on the local CA's leaf, they are what this machine's own browser asks for. A
+A shared route answers on its gateway names twice. On the peer entrypoint they join
+the peer router: that is the team's gateway asking, through the peer relay. On
+`websecure`, with SANs on the local CA's leaf, they have a router of their own: that
+is this machine's own browser. In the local router they would lengthen its rule, and
+so change which requests for the TLD it wins. A
 machine with a gateway and no Peer suffix runs the relay without the peer DNS
 service, and its `peer.json` carries the names alone.
 
@@ -482,9 +486,9 @@ inspected — and carries the **same middleware chain**. `Host` is never rewritt
   CA signs and the Collision detector; a peer name reaching the local CA's
   certificate would be valid and untrusted, and silent until a colleague's
   browser refused it.
-- **The peer router is emitted only when** the machine label, the Peer suffix,
+- **The peer router carries peer names only when** the machine label, the Peer suffix,
   the team root and an intermediate for this machine's subtree are all
-  configured. The CLI then copies the peer material — the machine label and
+  configured; [gateway names](#gateway-names) need none of the last three. The CLI then copies the peer material — the machine label and
   suffix (`peer.json`), the intermediate and the machine key — into the stack's
   `ca/` directory, which the watcher already mounts, so the Compose file does not
   change; every `config` setter copies it at once and the watcher re-reads it each

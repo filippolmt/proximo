@@ -35,8 +35,8 @@ listens. It needs no team root, no intermediate and no Peer suffix.
    local CA signs. The mesh authenticates and encrypts that leg already.
 5. **On the sharing machine the name means the loopback.** A gateway can refuse to
    carry a machine's request back to itself, and the machine that shares is the
-   one where the page is developed. The local router and the local CA's leaf carry
-   the gateway name, proximo's DNS server answers it, and `proximo up` writes a
+   one where the page is developed. A local router of its own and the local CA's
+   leaf carry the gateway name, proximo's DNS server answers it, and `proximo up` writes a
    host resolver entry **for each exact name**. The resolver prefers the domain
    that matches most labels, so the entry wins over the mesh's for the whole
    suffix, and a colleague's name under that suffix is untouched.

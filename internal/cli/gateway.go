@@ -17,7 +17,7 @@ import (
 
 // converge is docker.Converge plus the one thing it cannot do from the stack:
 // have the host resolve this machine's gateway names. Every command that
-// converges goes through it, so none leaves them behind.
+// converges goes through it, but for `up --observability`, which syncs them itself.
 func converge(ctx context.Context, out io.Writer, cfg config.Config, opts docker.ConvergeOpts) error {
 	if err := convergeStack(out, cfg.TLD, opts); err != nil {
 		return err

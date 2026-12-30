@@ -105,13 +105,13 @@ func newConfigGatewaySuffixCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
-			if strings.HasSuffix("."+s, "."+cfg.TLD) {
-				return fmt.Errorf("invalid gateway suffix %q: proximo answers every name under .%s on this machine, so none under it would reach the gateway", s, cfg.TLD)
+			if err := checkOutsideTLD("gateway", s, cfg.TLD); err != nil {
+				return err
 			}
 			// Saved before two dashes in a row were refused.
 			if cfg.Machine != "" {
 				if _, err := config.NormalizeMachine(cfg.Machine); err != nil {
-					return err
+					return fmt.Errorf("%w\n    Remedy: %s", err, docker.PeerValueCommand("machine"))
 				}
 			}
 			return savePeerValue(cmd, "gateway-suffix", s, func(c *config.Config) { c.GatewaySuffix = s }, config.GatewayRule)
@@ -129,12 +129,17 @@ func checkPeerSuffix(out io.Writer, raw, tld string) (string, error) {
 	if w := config.PeerSuffixWarning(s); w != "" {
 		fmt.Fprintf(out, "%s%s\n", warnPrefix, w)
 	}
-	// proximo's own DNS answers every name under the TLD with 127.0.0.1, ahead
-	// of any nameserver the mesh configures.
-	if strings.HasSuffix("."+s, "."+tld) {
-		return "", fmt.Errorf("invalid peer suffix %q: proximo answers every name under .%s on this machine, so no peer name under it would reach a colleague", s, tld)
+	return s, checkOutsideTLD("peer", s, tld)
+}
+
+// checkOutsideTLD refuses a suffix of the given kind under the TLD: proximo's own
+// DNS answers every name there with 127.0.0.1, ahead of any nameserver the mesh
+// configures.
+func checkOutsideTLD(kind, suffix, tld string) error {
+	if strings.HasSuffix("."+suffix, "."+tld) {
+		return fmt.Errorf("%s suffix %q is under .%s: proximo answers every name under .%s on this machine, so none would reach a colleague", kind, suffix, tld, tld)
 	}
-	return s, nil
+	return nil
 }
 
 // interfaceAddrs is swapped in tests.
@@ -591,6 +596,12 @@ func runConfigTLD(cmd *cobra.Command, raw string) error {
 	if newTLD == oldTLD {
 		fmt.Fprintf(out, "TLD is already .%s; nothing to change.\n", newTLD)
 		return nil
+	}
+
+	for kind, suffix := range map[string]string{"peer": cfg.PeerSuffix, "gateway": cfg.GatewaySuffix} {
+		if err := checkOutsideTLD(kind, suffix, newTLD); err != nil {
+			return fmt.Errorf("%w\n    Remedy: proximo config unset %s-suffix", err, kind)
+		}
 	}
 
 	if err := checks.DockerReachable(cmd.Context()); err != nil {

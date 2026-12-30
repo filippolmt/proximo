@@ -24,6 +24,9 @@ var (
 	gatewayDropInMarker = "# proximo: gateway names"
 )
 
+// requireResolved is swapped in tests.
+var requireResolved = requireSystemdResolved
+
 // gatewayDropIn holds every name on Linux. No TLD can name the same file:
 // resolvedDropInPath starts with proximo-.
 func gatewayDropIn() string { return filepath.Join(resolvedDropInDir, "proximo.gateway.conf") }
@@ -118,21 +121,26 @@ func syncGatewayLinux(r platform.Runner, names []string) error {
 	if len(names) == 0 && prior == nil {
 		return nil
 	}
-	var next []byte
-	if len(names) > 0 {
-		if err := requireSystemdResolved(); err != nil {
+	resolved := requireResolved()
+	if len(names) == 0 {
+		// Nothing to reload when systemd-resolved is not running, and never put
+		// back: uninstall must be able to finish.
+		if err := r.RemoveFilePrivileged(gatewayDropIn()); err != nil || resolved != nil {
 			return err
 		}
-		next = []byte(gatewayFileLinux(names))
+		return reloadResolved(r)
 	}
-	// put writes the drop-in, or removes it when there is nothing to hold.
+	if resolved != nil {
+		return resolved
+	}
+	// put writes the drop-in, or removes it when there was none.
 	put := func(data []byte) error {
 		if data == nil {
 			return r.RemoveFilePrivileged(gatewayDropIn())
 		}
 		return r.WriteFilePrivileged(gatewayDropIn(), data, 0o644)
 	}
-	if err := put(next); err != nil {
+	if err := put([]byte(gatewayFileLinux(names))); err != nil {
 		return err
 	}
 	if err := reloadResolved(r); err != nil {
