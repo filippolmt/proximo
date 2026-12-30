@@ -18,6 +18,10 @@ var DefaultUpstream = []string{"1.1.1.1:53", "8.8.8.8:53"}
 type Server struct {
 	// TLD is the routed top-level domain without a leading dot (e.g. "test").
 	TLD string
+	// GatewayTail, when set, is how this machine's gateway names end
+	// (--<machine>.<suffix>): they are answered as the TLD is. The host sends here
+	// only the ones it has a resolver file for.
+	GatewayTail string
 	// Addr is the listen address (e.g. ":5353").
 	Addr string
 	// Upstream is the list of upstream resolvers as host:port.
@@ -72,7 +76,8 @@ func (s *Server) handle(w dns.ResponseWriter, r *dns.Msg) {
 	q := r.Question[0]
 	name := strings.ToLower(q.Name)
 	tld := dns.Fqdn(s.TLD)
-	if name == tld || strings.HasSuffix(name, "."+tld) {
+	gateway := s.GatewayTail != "" && strings.HasSuffix(name, dns.Fqdn(strings.ToLower(s.GatewayTail)))
+	if name == tld || strings.HasSuffix(name, "."+tld) || gateway {
 		s.answerLocal(w, r, q)
 		return
 	}

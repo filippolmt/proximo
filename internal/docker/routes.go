@@ -61,6 +61,8 @@ type Route struct {
 	ShareOutside  bool // a shared row whose host lies outside the TLD, so it has no peer name
 	Peer          string
 	PeerQualified string
+	Gateway       string // the gateway name the row's Host answers on, or will once its health lets it be served
+	GatewayNote   string // why a shared row has no gateway name
 }
 
 // RowKind is what a status row says about its Host. It is derived in one place
@@ -136,9 +138,9 @@ func (r Route) Display() string {
 // Routes lists the effective routing state `proximo status` reports: the rows of
 // the plan the watcher applies (planRoutes), without its warnings — status stays
 // quiet. Only the watcher hashes passwords, so a route withheld for a failed
-// hash is not flagged here. peer is this machine's peer names when its shared
-// routes are served on them, and the zero value otherwise.
-func Routes(ctx context.Context, tld string, peer PeerNames) ([]Route, error) {
+// hash is not flagged here. names is what this machine's shared routes
+// are served on, and the zero value when they are not.
+func Routes(ctx context.Context, tld string, names ShareNames) ([]Route, error) {
 	cli, err := newClient()
 	if err != nil {
 		return nil, err
@@ -149,7 +151,7 @@ func Routes(ctx context.Context, tld string, peer PeerNames) ([]Route, error) {
 	if err != nil {
 		return nil, err
 	}
-	return planRoutes(ctx, cli.ContainerInspect, res.Items, tld, peer).rows, nil
+	return planRoutes(ctx, cli.ContainerInspect, res.Items, tld, names).rows, nil
 }
 
 // observedRoutes lists the containers proximo observes without routing: the ones
@@ -184,14 +186,20 @@ func observedRoutes(cs []container.Summary) []Route {
 // per host a route did not get. A Collision is reported, never silently
 // resolved — a loser absent from the listing is exactly how the condition used
 // to hide.
-func servedRoutes(resolved routeResolution, tld string, peer PeerNames) []Route {
+func servedRoutes(resolved routeResolution, tld string, names ShareNames) []Route {
 	// peerName is "" whenever the route is not served on its peer names.
 	peerName := func(rc routedContainer, h string) string {
-		if !rc.share || peer == (PeerNames{}) || h == "" {
+		if !rc.share || h == "" {
 			return ""
 		}
-		n, _ := peer.Name(h, tld)
+		n, _ := names.PeerName(h, tld)
 		return n
+	}
+	gatewayName := func(rc routedContainer, h string) string {
+		if n, ok := names.GatewayName(h, tld); ok && slices.Contains(rc.gateway, n) {
+			return n
+		}
+		return ""
 	}
 	var routes []Route
 	for _, c := range resolved.collisions {
@@ -231,7 +239,7 @@ func servedRoutes(resolved routeResolution, tld string, peer PeerNames) []Route 
 				continue
 			}
 			routes = append(routes, Route{Container: rc.name, Host: host, Qualified: qualified, Path: rc.path, URL: "https://" + host + rc.path, Middlewares: rc.mw.active(), Backends: backends, Inspect: rc.inspect, InspectNote: rc.inspectNote,
-				Share: rc.share, ShareOutside: rc.share && !strings.HasSuffix(host, "."+tld), Peer: peerName(rc, host), PeerQualified: peerName(rc, qualified)})
+				Share: rc.share, ShareOutside: rc.share && !strings.HasSuffix(host, "."+tld), Peer: peerName(rc, host), PeerQualified: peerName(rc, qualified), Gateway: gatewayName(rc, host), GatewayNote: rc.gatewayNotes[host]})
 		}
 	}
 	return routes
@@ -454,3 +462,15 @@ func accessLogConfigured(mounts []container.MountPoint, read func(string) ([]byt
 // edited `accessLog: {}` that turns it off again. Parse the YAML properly if the
 // stack ever mounts a config proximo did not write.
 var accessLogRe = regexp.MustCompile(`(?m)^accessLog:`)
+
+// GatewayNames lists the gateway names of the rows, each once: those of a route
+// still starting included.
+func GatewayNames(routes []Route) []string {
+	var names []string
+	for _, r := range routes {
+		if r.Gateway != "" && !slices.Contains(names, r.Gateway) {
+			names = append(names, r.Gateway)
+		}
+	}
+	return names
+}

@@ -286,7 +286,7 @@ func TestPublishPeerLeafNeverBacksTheDefaultStore(t *testing.T) {
 	block(t, filepath.Join(d.certs, defaultCertFile))
 	caDir, _ := peerCA(t)
 	shared := routedContainer{name: "bad", safe: "bad", hosts: []string{badHost}, peer: []string{"bad.shop.studio-01.mesh.internal"}, proximo: true}
-	d.publish(planFor(shared), loadPeerMaterial(caDir))
+	d.publish(planFor(shared), loadShareMaterial(caDir))
 	if got := tlsConfig(t, d); !strings.Contains(got, "- certFile: "+filepath.Join(d.certs, "bad"+peerCertSuffix)) || strings.Contains(got, "defaultCertificate") {
 		t.Errorf("want the peer leaf alone:\n%s", got)
 	}
@@ -313,7 +313,7 @@ func TestPublishKeepsThePreviousPair(t *testing.T) {
 		t.Run(fmt.Sprintf("restarted=%t", restarted), func(t *testing.T) {
 			d := testDir(t)
 			caDir, _ := peerCA(t)
-			peer := loadPeerMaterial(caDir)
+			peer := loadShareMaterial(caDir)
 			rc := routedContainer{name: "app", safe: "app", hosts: []string{"app.test"}, peer: []string{"app.shop.studio-01.mesh.internal"}, proximo: true}
 			d.publish(planFor(rc), peer)
 			files := []string{"app.crt", "app.key", "app" + peerCertSuffix, "app" + peerKeySuffix}
@@ -371,7 +371,7 @@ func TestPublishReplacesBothHalvesOrNeither(t *testing.T) {
 		t.Run(blocked, func(t *testing.T) {
 			d := testDir(t)
 			caDir, _ := peerCA(t)
-			peer := loadPeerMaterial(caDir)
+			peer := loadShareMaterial(caDir)
 			block(t, filepath.Join(d.certs, blocked))
 			d.publish(planFor(rc), peer)
 			if fileExists(filepath.Join(d.certs, other)) {
@@ -427,7 +427,7 @@ func TestPublishReissuesAMismatchedPair(t *testing.T) {
 func TestPublishKeepsReferencedPairsWhenTheTLSConfigFails(t *testing.T) {
 	d := testDir(t)
 	caDir, _ := peerCA(t)
-	peer := loadPeerMaterial(caDir)
+	peer := loadShareMaterial(caDir)
 	rc := routedContainer{name: "app", safe: "app", hosts: []string{"app.test"}, peer: []string{"app.shop.studio-01.mesh.internal"}, proximo: true}
 	files := []string{"app.crt", "app.key", "app" + peerCertSuffix, "app" + peerKeySuffix}
 	d.publish(planFor(rc), peer)
@@ -499,7 +499,7 @@ func TestPublishRetainsRoutedContainer(t *testing.T) {
 func TestPublishPeerLeaf(t *testing.T) {
 	d := testDir(t)
 	caDir, root := peerCA(t)
-	peer := loadPeerMaterial(caDir)
+	peer := loadShareMaterial(caDir)
 	rc := sharedRoute([]string{"api.test"}, "shop")
 	rc.peer, _, _ = rc.peerHosts("test", peer.names)
 	d.publish(planFor(rc), peer)
@@ -644,7 +644,7 @@ func TestPublishUnchangedWritesNothing(t *testing.T) {
 		return planOf(t, testPeer, append(stackServices(),
 			app("shop/api-1", proximoHostsLabel, "api.test", proximoPortLabel, "80", proximoShareLabel, "true", proximoAuthLabel, "alice:secret"))...)
 	}
-	d.publish(plan(), loadPeerMaterial(caDir))
+	d.publish(plan(), loadShareMaterial(caDir))
 
 	// The mode each file must have. Backdated, so that a rewrite shows.
 	want := map[string]os.FileMode{
@@ -666,7 +666,7 @@ func TestPublishUnchangedWritesNothing(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	d.publish(plan(), loadPeerMaterial(caDir))
+	d.publish(plan(), loadShareMaterial(caDir))
 
 	got := map[string]os.FileMode{}
 	err := filepath.WalkDir(d.path, func(path string, e fs.DirEntry, err error) error {
@@ -701,11 +701,11 @@ func TestPublishReissuesPeerLeavesUnderANewIntermediate(t *testing.T) {
 	local := filepath.Join(d.path, "certs", "api.crt")
 
 	caDir, _ := peerCA(t)
-	d.publish(planFor(rc), loadPeerMaterial(caDir))
+	d.publish(planFor(rc), loadShareMaterial(caDir))
 	before := mustRead(t, local)
 
 	caDir, _ = peerCA(t)
-	peer := loadPeerMaterial(caDir)
+	peer := loadShareMaterial(caDir)
 	d.publish(planFor(rc), peer)
 	// The machine key outlives a ceremony, so the old leaf's signature would pass
 	// under the new intermediate too: the one presented after it tells them apart.
@@ -721,7 +721,7 @@ func TestPublishReissuesPeerLeavesUnderANewIntermediate(t *testing.T) {
 // certificate or TLS config is written.
 func TestPublishWithoutACA(t *testing.T) {
 	d := bareDir(t)
-	d.publish(planOf(t, PeerNames{}, append(stackServices(), app("web", proximoHostsLabel, "web.test", proximoPortLabel, "80"))...), nil)
+	d.publish(planOf(t, ShareNames{}, append(stackServices(), app("web", proximoHostsLabel, "web.test", proximoPortLabel, "80"))...), nil)
 	entries, err := os.ReadDir(d.path)
 	if err != nil {
 		t.Fatal(err)
@@ -764,25 +764,25 @@ func TestPublishTLSConfigChangesWithACertificate(t *testing.T) {
 	d := testDir(t)
 	caDir, _ := peerCA(t)
 	rc := routedContainer{name: "app", safe: "app", hosts: []string{"app.test"}, peer: []string{"app.shop.studio-01.mesh.internal"}, proximo: true}
-	d.publish(planFor(rc), loadPeerMaterial(caDir))
+	d.publish(planFor(rc), loadShareMaterial(caDir))
 	first := tlsConfig(t, d)
 
 	d = openDynamicDir(d.path, d.caCertPath, d.caKeyPath)
-	d.publish(planFor(rc), loadPeerMaterial(caDir))
+	d.publish(planFor(rc), loadShareMaterial(caDir))
 	if got := tlsConfig(t, d); got != first {
 		t.Errorf("a restart changed the TLS config:\n%s\nwas\n%s", got, first)
 	}
 
 	more := rc
 	more.hosts = []string{"app.test", "new.test"}
-	d.publish(planFor(more), loadPeerMaterial(caDir))
+	d.publish(planFor(more), loadShareMaterial(caDir))
 	second := tlsConfig(t, d)
 	if second == first {
 		t.Error("a reissued leaf left the TLS config as it was")
 	}
 
 	caDir, _ = peerCA(t)
-	d.publish(planFor(more), loadPeerMaterial(caDir))
+	d.publish(planFor(more), loadShareMaterial(caDir))
 	if tlsConfig(t, d) == second {
 		t.Error("a reissued peer leaf left the TLS config as it was")
 	}

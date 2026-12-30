@@ -703,3 +703,13 @@ func TestConfigSubnetRefusesAnInvalidValue(t *testing.T) {
 		t.Errorf("converged an invalid subnet: %v", *asked)
 	}
 }
+
+// The TLD may not swallow a suffix a colleague's names live under, whichever of the
+// two is set last.
+func TestCheckOutsideTLD(t *testing.T) {
+	for suffix, ok := range map[string]bool{"web.example.dev": false, "web.example.com": true, "web.mydev": true, "": true} {
+		if err := checkOutsideTLD("gateway", suffix, "dev"); (err == nil) != ok {
+			t.Errorf("%q under .dev: %v", suffix, err)
+		}
+	}
+}

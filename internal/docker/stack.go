@@ -124,14 +124,14 @@ func materialize(tld, certDir, image string, cfg config.Config) (string, error) 
 	if err := copyPeer(filepath.Join(dir, "ca"), certDir, cfg); err != nil {
 		return "", err
 	}
-	if err := writeEnv(dir, tld, image, cfg.Subnet); err != nil {
+	if err := writeEnv(dir, tld, image, cfg); err != nil {
 		return "", err
 	}
 	if err := writeDevOverride(dir, image); err != nil {
 		return "", err
 	}
-	if ReadSharing(cfg).HasPeerServices() {
-		if err := appendPeerServices(dir, cfg); err != nil {
+	if roles := ReadSharing(cfg).PeerServices(); len(roles) > 0 {
+		if err := appendPeerServices(dir, cfg, roles); err != nil {
 			return "", err
 		}
 	}
@@ -261,7 +261,7 @@ const imageEnvKey = "PROXIMO_IMAGE"
 // through.
 const subnetEnvKey = "PROXIMO_SUBNET"
 
-func writeEnv(stackDir, tld, image, subnet string) error {
+func writeEnv(stackDir, tld, image string, cfg config.Config) error {
 	// PROXIMO_VERSION stamps the materialized services with the CLI version (a
 	// proximo.version label) so the running stack's version can be read back for
 	// skew detection; PROXIMO_IMAGE is the image every proximo service runs, and
@@ -273,7 +273,11 @@ func writeEnv(stackDir, tld, image, subnet string) error {
 		return err
 	}
 	content := fmt.Sprintf("PROXIMO_TLD=%s\n%s=%s\nPROXIMO_VERSION=%s\n%s=%s\nPROXIMO_TRAEFIK_CONFIG=%x\n",
-		tld, imageEnvKey, image, version.Version, subnetEnvKey, subnet, sha256.Sum256(traefikConfig))
+		tld, imageEnvKey, image, version.Version, subnetEnvKey, cfg.Subnet, sha256.Sum256(traefikConfig))
+	// Absent on a machine with no gateway, whose DNS server then answers as ever.
+	if cfg.Machine != "" && cfg.GatewaySuffix != "" {
+		content += "PROXIMO_GATEWAY_TAIL=" + config.GatewayTail(cfg.Machine, cfg.GatewaySuffix) + "\n"
+	}
 	return os.WriteFile(filepath.Join(stackDir, ".env"), []byte(content), 0o644)
 }
 
@@ -444,7 +448,7 @@ func convergeCore(d convergeDeps, tld string, opts ConvergeOpts) (string, error)
 	if _, err := config.NormalizeSubnet(cfg.Subnet); err != nil {
 		return "", fmt.Errorf("config.json: %w\nRemedy: proximo config subnet <cidr>", err)
 	}
-	peerServices := ReadSharing(cfg).HasPeerServices()
+	peerServices := ReadSharing(cfg).PeerServices()
 	// A value unset since the last converge leaves peer services that only the
 	// previous Compose file still describes: remove them before that file is
 	// rewritten. A machine that never configured them runs nothing here. A relay
@@ -452,11 +456,10 @@ func convergeCore(d convergeDeps, tld string, opts ConvergeOpts) (string, error)
 	// no longer up.
 	if stack, err := StackDir(); err == nil {
 		var roles []string
-		switch {
-		case !peerServices:
-			roles = composePeerRoles(stack)
-		case relayReachesEveryRoute(stack):
-			roles = []string{PeerRelay.Role}
+		for _, r := range composePeerRoles(stack) {
+			if !slices.Contains(peerServices, r) || (r == PeerRelay.Role && relayReachesEveryRoute(stack)) {
+				roles = append(roles, r)
+			}
 		}
 		if len(roles) > 0 {
 			if err := d.compose.Compose(stack, peerRemoveCmd(roles)...); err != nil {
@@ -486,13 +489,13 @@ func convergeCore(d convergeDeps, tld string, opts ConvergeOpts) (string, error)
 	}
 	if wasEverywhere {
 		note := "traefik: now listening on 127.0.0.1 only; routes are no longer reachable from other hosts"
-		if peerServices {
+		if len(peerServices) > 0 {
 			note += " (shared routes still are, on the mesh address)"
 		}
 		fmt.Fprintln(os.Stderr, note)
 	}
-	if peerServices {
-		startPeerServices(d.compose, dir, tld, cfg)
+	if len(peerServices) > 0 {
+		startPeerServices(d.compose, dir, tld, cfg, peerServices)
 	}
 	// The down took the observability profile with it; its env files and hub
 	// data survive the re-materialize, so no new bootstrap is needed. Like the

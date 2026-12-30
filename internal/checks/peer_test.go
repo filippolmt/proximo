@@ -356,3 +356,47 @@ func TestPeerIntermediateWithoutASingleSubtree(t *testing.T) {
 		t.Errorf("peer-intermediate = %+v", r)
 	}
 }
+
+// Sharing through a gateway alone: the relay is asked for, every Check about
+// peer names is Skipped, and this machine has to resolve its own names itself.
+func TestGatewayNames(t *testing.T) {
+	env := healthyEnv()
+	env.Peer.Machine, env.Peer.GatewaySuffix = "studio-01", "web.example.com"
+	if r := outcomes(env)[IDGatewayNames]; r.Status != Fail || r.Remedy != "proximo config address <ip>" {
+		t.Errorf("without an address = %+v", r)
+	}
+	env.Peer.Address = "100.89.88.2"
+	env.Routes = func(context.Context) ([]docker.Route, error) {
+		return []docker.Route{{Container: "api", Host: "api.test", Share: true, Gateway: "api--studio-01.web.example.com"}}, nil
+	}
+	var asked string
+	env.TLSHandshake = func(_ context.Context, addr, name string) error {
+		if addr == "100.89.88.2:443" {
+			asked = name
+		}
+		return nil
+	}
+	got := outcomes(env)
+	for id, want := range map[string]Status{
+		IDGatewayNames: Pass, IDPeerRelay: Pass,
+		IDPeerDNS: Skip, IDMesh: Skip, IDPeerRoutes: Skip, IDPeerIntermediate: Skip,
+	} {
+		if got[id].Status != want {
+			t.Errorf("%s = %+v", id, got[id])
+		}
+	}
+	if asked != "proximo-doctor--studio-01.web.example.com" {
+		t.Errorf("the relay was asked for %q", asked)
+	}
+
+	local := env.SystemResolve
+	env.SystemResolve = func(ctx context.Context, name string) (string, error) {
+		if strings.HasSuffix(name, ".web.example.com") {
+			return "100.89.88.9", nil // the gateway's
+		}
+		return local(ctx, name)
+	}
+	if r := outcomes(env)[IDGatewayNames]; r.Status != Fail || r.Remedy != "proximo up" {
+		t.Errorf("resolved to the gateway = %+v", r)
+	}
+}

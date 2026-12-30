@@ -856,7 +856,8 @@ there the command the Detail prints:
 - `peer-dns`: `dig @<address> -p 5354 proximo-doctor.<machine>.<suffix> +short`
   prints `<address>`.
 - `peer-relay`: `openssl s_client -connect <address>:443 -servername
-  proximo-doctor.<machine>.<suffix>` prints a certificate.
+  proximo-doctor.<machine>.<suffix>` prints a certificate. With a gateway and no Peer
+  suffix the name is `proximo-doctor--<machine>.<gateway-suffix>`.
 
 No answer there is a real failure: `proximo down`, then `proximo up`, starts the
 service afresh.
@@ -881,6 +882,23 @@ distributed to — see
 resolving peers fails it even while colleagues reach it. Being a resolving peer
 is a requirement for publishing: add the machine to the set the subtrees are
 distributed to.
+
+## This machine does not open its own gateway names
+
+`gateway-names` failed. On the machine that shares it, a
+[gateway name](sharing.md#sharing-through-a-gateway) must resolve to `127.0.0.1`.
+Sent to the gateway instead, the request asks it to forward a machine to itself,
+which a gateway can refuse, for example with `421`. Colleagues are not affected.
+
+- **A value is missing**: the Remedy is the command that sets it.
+- **The name resolves elsewhere**: the container was shared after the last
+  `proximo up`, or the password was not given. Run `proximo up` in a terminal.
+- **`proximo up` warns that it could not**: the warning says why, and its Remedy is the
+  command that settles it. On Linux only systemd-resolved is supported.
+- **It still does**: `scutil --dns` on macOS, or `resolvectl status` on Linux, lists
+  the resolvers. proximo's is the one whose domain is the whole name.
+- **The Check passes and the browser still gets the gateway**: the browser uses a
+  DNS-over-HTTPS server of its own, which skips the system resolver.
 
 ## The machine's intermediate is about to expire
 

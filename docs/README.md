@@ -23,7 +23,7 @@ map** of it — every `##` section of every guide is linked below.
 | [Routing](routing.md) | reference | How to expose a container: the `proximo.*` labels, port auto-detection, multiple hosts, and native Traefik compatibility. |
 | [Dev-time observability](observability.md) | how-to | The opt-in `up --observability` logs (Dozzle) + metrics (Beszel) dashboards — credential-less and no-secret. |
 | [The agent skill](skill.md) | how-to | The Skill proximo ships to coding agents: installing it, the Managed copy that keeps it level with the binary, and what it knows. |
-| [Sharing a route with colleagues](sharing.md) | explanation | `proximo.share`: who can reach a shared route, what the team's mesh must provide, taking part, stopping, and the team root and intermediates. |
+| [Sharing a route with colleagues](sharing.md) | explanation | `proximo.share`: sharing through a gateway or by peer name, who can reach a shared route, what the team's mesh must provide, taking part, stopping, and the team root and intermediates. |
 | [Setting up sharing for a team](sharing-setup.md) | how-to | The steps, in order: roles, the team root, the mesh, enrolling a colleague and a sharing machine, sharing a page, checking it, stopping. |
 | [Troubleshooting](troubleshooting.md) | how-to | Common issues, one anchored section per failure mode. |
 | [Development](development.md) | how-to | Contributing: build/test from source, local stack builds (`PROXIMO_SRC`), versioning, embedded assets, releases and the stack image pipeline. |
@@ -66,6 +66,8 @@ Why a design is the way it is, and what was rejected on the way.
 
 [0014 — The stack listens on the loopback](adr/0014-the-stack-listens-on-the-loopback.md)
 
+[0015 — A shared route answers on a gateway name](adr/0015-a-shared-route-answers-on-a-gateway-name.md)
+
 ### [Installation](installation.md)
 
 [Requirements](installation.md#requirements) ·
@@ -94,6 +96,7 @@ Why a design is the way it is, and what was rejected on the way.
 [`proximo config inventory-dir`](cli.md#proximo-config-inventory-dir) ·
 [`proximo config machine`](cli.md#proximo-config-machine) ·
 [`proximo config peer-suffix`](cli.md#proximo-config-peer-suffix) ·
+[`proximo config gateway-suffix`](cli.md#proximo-config-gateway-suffix) ·
 [`proximo config address`](cli.md#proximo-config-address) ·
 [`proximo config team-root`](cli.md#proximo-config-team-root) ·
 [`proximo config csr`](cli.md#proximo-config-csr) ·
@@ -171,6 +174,8 @@ Why a design is the way it is, and what was rejected on the way.
 
 [Scope and assumptions](sharing.md#scope-and-assumptions) ·
 [Constraints](sharing.md#constraints) ·
+[Two ways to share](sharing.md#two-ways-to-share) ·
+[Sharing through a gateway](sharing.md#sharing-through-a-gateway) ·
 [Who can reach a shared route](sharing.md#who-can-reach-a-shared-route) ·
 [What the mesh must provide](sharing.md#what-the-mesh-must-provide) ·
 [Taking part](sharing.md#taking-part) ·
@@ -230,6 +235,7 @@ Why a design is the way it is, and what was rejected on the way.
 [proximo does not answer on the mesh address](troubleshooting.md#proximo-does-not-answer-on-the-mesh-address) ·
 [This machine's peer names do not resolve](troubleshooting.md#this-machines-peer-names-do-not-resolve) ·
 [A publishing machine is not a resolving peer](troubleshooting.md#a-publishing-machine-is-not-a-resolving-peer) ·
+[This machine does not open its own gateway names](troubleshooting.md#this-machine-does-not-open-its-own-gateway-names) ·
 [The machine's intermediate is about to expire](troubleshooting.md#the-machines-intermediate-is-about-to-expire)
 
 ### [Development](development.md)

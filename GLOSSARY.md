@@ -135,8 +135,25 @@ _Avoid_: remote host, mesh host
 
 **Peer entrypoint**:
 The Traefik entrypoint a colleague's request arrives on. It serves the routes that
-are shared, on their peer names, and nothing else.
+are shared, on their peer names and gateway names, and nothing else.
 _Avoid_: mesh entrypoint
+
+**Gateway**:
+The HTTPS reverse proxy a team runs on its mesh, which presents a publicly trusted
+certificate and forwards to the machines that share. proximo never talks to it.
+See [sharing](docs/sharing.md#sharing-through-a-gateway).
+_Avoid_: proxy (Traefik is one too), load balancer, ingress
+
+**Gateway suffix**:
+The multi-label DNS suffix every gateway name lives under, supplied as
+configuration.
+_Avoid_: public domain, zone
+
+**Gateway name**:
+The name a shared route answers on through the gateway,
+`<name>--<machine>.<gateway-suffix>`, derived from its Bare host. On the machine that
+shares it, it resolves to the loopback.
+_Avoid_: public name, external URL, share link
 
 **Publishing peer**:
 A machine that exposes routes for others to reach. Being one means its own names

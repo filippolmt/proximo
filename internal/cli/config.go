@@ -29,6 +29,7 @@ func newConfigCmd() *cobra.Command {
 	cmd.AddCommand(newConfigInventoryDirCmd())
 	cmd.AddCommand(newConfigMachineCmd())
 	cmd.AddCommand(newConfigPeerSuffixCmd())
+	cmd.AddCommand(newConfigGatewaySuffixCmd())
 	cmd.AddCommand(newConfigAddressCmd())
 	cmd.AddCommand(newConfigTeamRootCmd())
 	cmd.AddCommand(newConfigMeshRemedyCmd())
@@ -90,6 +91,34 @@ func newConfigPeerSuffixCmd() *cobra.Command {
 	}
 }
 
+func newConfigGatewaySuffixCmd() *cobra.Command {
+	return &cobra.Command{
+		Use:   "gateway-suffix <suffix>",
+		Short: "Set the suffix the team's gateway serves shared routes under",
+		Args:  cobra.ExactArgs(1),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			s, err := config.NormalizeGatewaySuffix(args[0])
+			if err != nil {
+				return err
+			}
+			cfg, err := config.Peek()
+			if err != nil {
+				return err
+			}
+			if err := checkOutsideTLD("gateway", s, cfg.TLD); err != nil {
+				return err
+			}
+			// Saved before two dashes in a row were refused.
+			if cfg.Machine != "" {
+				if _, err := config.NormalizeMachine(cfg.Machine); err != nil {
+					return fmt.Errorf("%w\n    Remedy: %s", err, docker.PeerValueCommand("machine"))
+				}
+			}
+			return savePeerValue(cmd, "gateway-suffix", s, func(c *config.Config) { c.GatewaySuffix = s }, config.GatewayRule)
+		},
+	}
+}
+
 // checkPeerSuffix normalises raw, refuses a suffix this machine could never
 // resolve, and warns on out about one nobody reserved.
 func checkPeerSuffix(out io.Writer, raw, tld string) (string, error) {
@@ -100,12 +129,17 @@ func checkPeerSuffix(out io.Writer, raw, tld string) (string, error) {
 	if w := config.PeerSuffixWarning(s); w != "" {
 		fmt.Fprintf(out, "%s%s\n", warnPrefix, w)
 	}
-	// proximo's own DNS answers every name under the TLD with 127.0.0.1, ahead
-	// of any nameserver the mesh configures.
-	if strings.HasSuffix("."+s, "."+tld) {
-		return "", fmt.Errorf("invalid peer suffix %q: proximo answers every name under .%s on this machine, so no peer name under it would reach a colleague", s, tld)
+	return s, checkOutsideTLD("peer", s, tld)
+}
+
+// checkOutsideTLD refuses a suffix of the given kind under the TLD: proximo's own
+// DNS answers every name there with 127.0.0.1, ahead of any nameserver the mesh
+// configures.
+func checkOutsideTLD(kind, suffix, tld string) error {
+	if strings.HasSuffix("."+suffix, "."+tld) {
+		return fmt.Errorf("%s suffix %q is under .%s: proximo answers every name under .%s on this machine, so none would reach a colleague", kind, suffix, tld, tld)
 	}
-	return s, nil
+	return nil
 }
 
 // interfaceAddrs is swapped in tests.
@@ -338,16 +372,17 @@ func newConfigIntermediateCmd() *cobra.Command {
 // what was trusted — and the machine key is never removed: it is the one thing
 // a new intermediate must match.
 var unsetters = map[string]func(*config.Config){
-	"machine":     func(c *config.Config) { c.Machine = "" },
-	"peer-suffix": func(c *config.Config) { c.PeerSuffix = "" },
-	"address":     func(c *config.Config) { c.Address = "" },
-	"team-root":   func(c *config.Config) { c.TeamRoot = "" },
-	"mesh-remedy": func(c *config.Config) { c.MeshRemedy = "" },
+	"machine":        func(c *config.Config) { c.Machine = "" },
+	"peer-suffix":    func(c *config.Config) { c.PeerSuffix = "" },
+	"gateway-suffix": func(c *config.Config) { c.GatewaySuffix = "" },
+	"address":        func(c *config.Config) { c.Address = "" },
+	"team-root":      func(c *config.Config) { c.TeamRoot = "" },
+	"mesh-remedy":    func(c *config.Config) { c.MeshRemedy = "" },
 }
 
 func newConfigUnsetCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "unset <machine|peer-suffix|address|team-root|intermediate|mesh-remedy>",
+		Use:   "unset <machine|peer-suffix|gateway-suffix|address|team-root|intermediate|mesh-remedy>",
 		Short: "Return a peer-sharing value to its unconfigured state",
 		Args:  cobra.ExactArgs(1),
 		RunE: func(cmd *cobra.Command, args []string) error {
@@ -367,7 +402,7 @@ func newConfigUnsetCmd() *cobra.Command {
 					return err
 				}
 			default:
-				return fmt.Errorf("%q is not a peer-sharing value: machine, peer-suffix, address, team-root, intermediate or mesh-remedy", name)
+				return fmt.Errorf("%q is not a peer-sharing value: machine, peer-suffix, gateway-suffix, address, team-root, intermediate or mesh-remedy", name)
 			}
 			if err := docker.SyncPeer(cfg); err != nil {
 				return err
@@ -512,7 +547,7 @@ func newConfigSubnetCmd() *cobra.Command {
 				return fmt.Errorf("could not read whether the stack runs, so the subnet is not saved: %w", err)
 			}
 			if running {
-				if err := convergeStack(out, cfg.TLD, docker.ConvergeOpts{Subnet: subnet}); err != nil {
+				if err := converge(cmd.Context(), out, cfg, docker.ConvergeOpts{Subnet: subnet}); err != nil {
 					return err
 				}
 			}
@@ -563,6 +598,12 @@ func runConfigTLD(cmd *cobra.Command, raw string) error {
 		return nil
 	}
 
+	for kind, suffix := range map[string]string{"peer": cfg.PeerSuffix, "gateway": cfg.GatewaySuffix} {
+		if err := checkOutsideTLD(kind, suffix, newTLD); err != nil {
+			return fmt.Errorf("%w\n    Remedy: proximo config unset %s-suffix", err, kind)
+		}
+	}
+
 	if err := checks.DockerReachable(cmd.Context()); err != nil {
 		return err
 	}
@@ -582,7 +623,7 @@ func runConfigTLD(cmd *cobra.Command, raw string) error {
 		return err
 	}
 
-	if err := docker.Converge(out, newTLD, docker.ConvergeOpts{}); err != nil {
+	if err := converge(cmd.Context(), out, cfg, docker.ConvergeOpts{}); err != nil {
 		return err
 	}
 

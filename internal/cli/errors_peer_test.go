@@ -12,7 +12,7 @@ import (
 	"github.com/filippolmt/proximo/internal/transcript"
 )
 
-var errorsPeer = docker.PeerNames{Machine: "studio-01", Suffix: "mesh.internal"}
+var errorsPeer = docker.ShareNames{Machine: "studio-01", PeerSuffix: "mesh.internal"}
 
 func TestMarkPeer(t *testing.T) {
 	exchanges := []inspect.Exchange{{Host: "api.test"}, {Host: "api.shop.studio-01.mesh.internal"}}
@@ -22,7 +22,7 @@ func TestMarkPeer(t *testing.T) {
 	}
 	// Unconfigured, nothing is a peer name.
 	exchanges[1].Peer = false
-	markPeer(exchanges, docker.PeerNames{})
+	markPeer(exchanges, docker.ShareNames{})
 	if exchanges[1].Peer {
 		t.Error("marked a peer name on a machine with no suffix")
 	}
@@ -80,7 +80,7 @@ func TestPeerExclusionNote(t *testing.T) {
 	if n := peerExclusionNote(window[:1], ask("api.test"), "test", errorsPeer, servedBy("shop/api")); n != "" {
 		t.Errorf("a note with no peer Exchange: %q", n)
 	}
-	if n := peerExclusionNote(window, ask("api.test"), "test", docker.PeerNames{}, servedBy()); n != "" {
+	if n := peerExclusionNote(window, ask("api.test"), "test", docker.ShareNames{}, servedBy()); n != "" {
 		t.Errorf("a note on an unconfigured machine: %q", n)
 	}
 }

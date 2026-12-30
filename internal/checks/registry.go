@@ -376,7 +376,7 @@ func agentSkill(env Env) Result {
 
 // PreInstall is what `install` gates on: Preflight plus the one statement about
 // a store `install` is about to write. It is not what `up` gates on, because
-// `up` changes no host configuration and a machine that cannot install browser
+// `up` writes no trust store and a machine that cannot install browser
 // trust must still be allowed to start the stack.
 func PreInstall(env Env) []Check {
 	return append(Preflight(env), Check{

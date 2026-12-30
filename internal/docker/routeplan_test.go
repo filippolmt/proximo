@@ -72,7 +72,7 @@ func (d *fakeDaemon) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 // files it left in the dynamic directory, the inventory it published, and the
 // rows `proximo status` lists for the same containers. Certificates are random,
 // so one is shown as the names it covers, and their digest is left out.
-func (d *fakeDaemon) pass(t *testing.T, w *Watcher, peer PeerNames) string {
+func (d *fakeDaemon) pass(t *testing.T, w *Watcher, peer ShareNames) string {
 	t.Helper()
 	d.inspected, d.networks = map[string]int{}, nil
 	if err := w.reconcile(t.Context()); err != nil {
@@ -301,7 +301,7 @@ func TestRoutingDecisions(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			w := testWatcher(t)
 			d := startDaemon(t, w, tc.exposed, append(stackServices(), tc.cs...)...)
-			checkGolden(t, tc.name, d.pass(t, w, PeerNames{}))
+			checkGolden(t, tc.name, d.pass(t, w, ShareNames{}))
 		})
 	}
 
@@ -318,12 +318,12 @@ func TestRoutingDecisions(t *testing.T) {
 	t.Run("shared", func(t *testing.T) {
 		w := peerWatcher(t)
 		d := startDaemon(t, w, nil, append(stackServices(), sharedApps...)...)
-		checkGolden(t, "shared", d.pass(t, w, PeerNames{Machine: "studio-01", Suffix: "mesh.internal"}))
+		checkGolden(t, "shared", d.pass(t, w, ShareNames{Machine: "studio-01", PeerSuffix: "mesh.internal"}))
 	})
 	t.Run("shared-unconfigured", func(t *testing.T) {
 		w := testWatcher(t)
 		d := startDaemon(t, w, nil, append(stackServices(), sharedApps...)...)
-		checkGolden(t, "shared-unconfigured", d.pass(t, w, PeerNames{}))
+		checkGolden(t, "shared-unconfigured", d.pass(t, w, ShareNames{}))
 	})
 }
 
@@ -334,7 +334,7 @@ func TestRoutingDecisionsWhileTheStackIsDown(t *testing.T) {
 	w := peerWatcher(t)
 	d := startDaemon(t, w, map[string][]string{"two-id": {"80/tcp", "81/tcp"}}, append(stackServices(),
 		app("shop/api-1", proximoHostsLabel, "api.test", proximoPortLabel, "80", proximoShareLabel, "true"))...)
-	peer := PeerNames{Machine: "studio-01", Suffix: "mesh.internal"}
+	peer := ShareNames{Machine: "studio-01", PeerSuffix: "mesh.internal"}
 	d.pass(t, w, peer)
 
 	d.containers = append(d.containers[1:], // the Inspector is still there, Traefik is not

@@ -81,13 +81,16 @@ func reloadResolved(r platform.Runner) error {
 	return r.Sudo("systemctl", "restart", "systemd-resolved")
 }
 
+// ErrNoSystemdResolved is a Linux host whose resolver proximo cannot configure.
+var ErrNoSystemdResolved = errors.New("systemd-resolved is not the active resolver")
+
 // requireSystemdResolved aborts when systemd-resolved is not the active
 // resolver, with a message identifying what was detected instead.
 func requireSystemdResolved() error {
 	if platform.IsActiveService("systemd-resolved") {
 		return nil
 	}
-	return fmt.Errorf("systemd-resolved is not the active resolver (detected: %s); only systemd-resolved is supported in v1", detectLinuxResolver())
+	return fmt.Errorf("%w (detected: %s); only systemd-resolved is supported in v1", ErrNoSystemdResolved, detectLinuxResolver())
 }
 
 // detectLinuxResolver makes a best-effort guess at the active resolver for a

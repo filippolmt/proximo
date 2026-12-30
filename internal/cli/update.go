@@ -22,7 +22,8 @@ func newUpdateCmd() *cobra.Command {
 		Long: "Reconcile the running stack (traefik, dns, watcher, inspector) " +
 			"with the installed CLI: re-materialize the embedded assets, pull " +
 			"the stack image pinned to the CLI version, and re-pull Traefik. " +
-			"Idempotent, never needs sudo, and a soft no-op when Docker or the " +
+			"Idempotent, asks for a password only when a gateway name is new, " +
+			"and a soft no-op when Docker or the " +
 			"stack is down (it applies on the next `proximo up`).",
 		Args: cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
@@ -114,7 +115,7 @@ func runUpdate(cmd *cobra.Command, force bool, image string) error {
 		_, err := fmt.Fprintf(out, "Converging stack %s -> %s...\n", docker.DisplayVersion(stack.Version), cliVer)
 		return err
 	}
-	if err := docker.Converge(out, cfg.TLD, opts); err != nil {
+	if err := converge(ctx, out, cfg, opts); err != nil {
 		return err
 	}
 	fmt.Fprintf(out, "Stack updated to %s.\n", cliVer)

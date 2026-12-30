@@ -26,8 +26,9 @@ import (
 //
 // The peer relay is its sibling, for the same reason: Traefik listens on the
 // loopback only, and the relay is what publishes :443 on the mesh address
-// (docs/adr/0014-the-stack-listens-on-the-loopback.md). Both appear, start and
-// go together; each is restarted on its own.
+// (docs/adr/0014-the-stack-listens-on-the-loopback.md). They start
+// together and are restarted one by one; on a machine that shares only through a
+// gateway the relay runs alone (docs/adr/0015).
 const (
 	peerProfile = "peer"
 
@@ -56,8 +57,10 @@ var (
 // peerRoles are the peer services, in the order they are appended.
 var peerRoles = []string{PeerDNS.Role, PeerRelay.Role}
 
-// peerUpCmd starts the peer services after the core converge.
-var peerUpCmd = append([]string{"--profile", peerProfile, "up", "-d"}, peerRoles...)
+// peerUpCmd starts the peer services in roles after the core converge.
+func peerUpCmd(roles []string) []string {
+	return append([]string{"--profile", peerProfile, "up", "-d"}, roles...)
+}
 
 // peerRemoveCmd removes the peer services the previous Compose file still
 // describes. Only those: Compose refuses the whole command over a service the
@@ -92,13 +95,20 @@ func relayReachesEveryRoute(stackDir string) bool {
 		!strings.Contains(string(data), relayTargetEnv)
 }
 
-// peerServices is the pair of peer services appended to the materialized
-// Compose file. Both are published only on the mesh address — every interface
+// peerServices is the peer services in roles, appended to the materialized
+// Compose file. Each is published only on the mesh address — every interface
 // would expose them on the LAN, and Docker refuses a second publish of the
 // loopback port. The stack's services mapping is the file's last entry, so
 // appending keeps the file well-formed.
-func peerServices(cfg config.Config) string {
-	return peerDNSService(cfg) + peerRelayService(cfg)
+func peerServices(cfg config.Config, roles []string) string {
+	var out string
+	if slices.Contains(roles, PeerDNS.Role) {
+		out = peerDNSService(cfg)
+	}
+	if slices.Contains(roles, PeerRelay.Role) {
+		out += peerRelayService(cfg)
+	}
+	return out
 }
 
 // peerDNSService runs the dnsserver binary with the peer handler.
@@ -158,12 +168,12 @@ func stackLabels(role string) string {
 }
 
 // appendPeerServices adds the peer services to the materialized Compose file.
-func appendPeerServices(stackDir string, cfg config.Config) error {
+func appendPeerServices(stackDir string, cfg config.Config, roles []string) error {
 	f, err := os.OpenFile(filepath.Join(stackDir, "docker-compose.yml"), os.O_APPEND|os.O_WRONLY, 0o644)
 	if err != nil {
 		return err
 	}
-	if _, err := f.WriteString(peerServices(cfg)); err != nil {
+	if _, err := f.WriteString(peerServices(cfg, roles)); err != nil {
 		f.Close()
 		return err
 	}
@@ -174,15 +184,15 @@ func appendPeerServices(stackDir string, cfg config.Config) error {
 // and returns nothing: a peer-side failure never fails the command that serves
 // .test. The one cause of a failed bind it can name is the address being held
 // by no interface — the mesh client was down — which the watcher then retries.
-func startPeerServices(c Composer, dir, tld string, cfg config.Config) {
-	if err := c.Compose(dir, peerUpCmd...); err == nil {
+func startPeerServices(c Composer, dir, tld string, cfg config.Config, roles []string) {
+	if err := c.Compose(dir, peerUpCmd(roles)...); err == nil {
 		return
 	}
 	cause := "see the error above"
 	if addrs, err := net.InterfaceAddrs(); err == nil && !config.AddressHeld(cfg.Address, addrs) {
 		cause = fmt.Sprintf("%s %s; the watcher starts the services once it is", cfg.Address, config.AddressNotHeld)
 	}
-	fmt.Fprintf(os.Stderr, "⚠ %s: the peer services did not start (%s). .%s is unaffected.\n", strings.Join(peerRoles, ", "), cause, tld)
+	fmt.Fprintf(os.Stderr, "⚠ %s: the peer services did not start (%s). .%s is unaffected.\n", strings.Join(roles, ", "), cause, tld)
 }
 
 // restartPeerServices starts each peer service whenever it is created or exited.

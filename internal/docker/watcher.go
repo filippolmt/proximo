@@ -126,34 +126,36 @@ var unsafeNameRe = regexp.MustCompile(`[^a-zA-Z0-9_.-]+`)
 
 // routedContainer is the per-container routing model built during reconcile.
 type routedContainer struct {
-	name        string            // primary container name (used as the backend DNS name)
-	id          string            // container ID (for collision disambiguation)
-	safe        string            // sanitized name used for filenames / router ids
-	hosts       []string          // routed hostnames
-	port        int               // resolved backend port (proximo path only)
-	proximo     bool              // true when routed via proximo.hosts (generate dynamic config)
-	redirect    bool              // true when proximo.redirect opts in to an HTTP->HTTPS redirect
-	path        string            // proximo.path prefix scoping the routes ("" = match all paths)
-	strip       bool              // true when proximo.path.strip removes the prefix before the backend
-	internal    bool              // routed to a Traefik internal service (api@internal): no backend port is resolved
-	priority    int               // the dashboard's router priority, when a deny router can match its host, named or not; 0 leaves Traefik's default
-	inspect     bool              // true when proximo.inspect routes this container through the Inspection hop
-	mw          middlewareSet     // curated proximo middlewares (auth/cors/headers) attached to the router
-	tcpPorts    []int             // TCP backend ports (proximo.tcp.port/.ports); non-empty makes the container TCP-routed instead of HTTP
-	tcpTLS      string            // TCP TLS mode: tcpTLSTerminate (default) or tcpTLSPassthrough (only meaningful when tcpPorts is set)
-	addr        string            // the container's address on Docker's default bridge when that is how it is reached; "" when its name resolves. Read via backend()
-	servers     []string          // backend hosts for the load balancer; read via backends(), never directly (nil means the single backend rc.backend(); >1 => round-robin replicas)
-	ns          string            // Namespace: the Compose project name (see namespaceOf); "" outside a project
-	service     string            // Compose service name; with ns it names the route's files (see safeBase)
-	qual        map[string]string // declared host -> the qualified host derived from it; nil when there is no Namespace. Written once by qualifyHosts and never mutated after.
-	nativeSNI   []string          // the dashboard's host, in each spelling a native TCP rule on this container names it; reported only (see reservedSNI)
-	natives     []string          // hosts a native HTTP rule on this container claims; Traefik's Docker provider routes them, so proximo never stands a second router on one
-	share       bool              // true when proximo.share asks for the route to be served on its peer names too (HTTP routes only)
-	shareTCP    bool              // proximo.share asked for on a TCP route, where it is ignored
-	inspectNote string            // why proximo.inspect was asked for and could not be honoured, for status to show
-	withheld    bool              // a proximo route the plan does not serve, reduced to its claims (see withheldClaims)
-	denied      []denyRule        // native rules the watcher blocks, on an entry of deniedNatives only
-	peer        []string          // the peer names served, derived after resolution; never merged into hosts, which feed the local CA's SANs and the Collision detector
+	name         string            // primary container name (used as the backend DNS name)
+	id           string            // container ID (for collision disambiguation)
+	safe         string            // sanitized name used for filenames / router ids
+	hosts        []string          // routed hostnames
+	port         int               // resolved backend port (proximo path only)
+	proximo      bool              // true when routed via proximo.hosts (generate dynamic config)
+	redirect     bool              // true when proximo.redirect opts in to an HTTP->HTTPS redirect
+	path         string            // proximo.path prefix scoping the routes ("" = match all paths)
+	strip        bool              // true when proximo.path.strip removes the prefix before the backend
+	internal     bool              // routed to a Traefik internal service (api@internal): no backend port is resolved
+	priority     int               // the routers' priority, 0 for Traefik's default: a path route's rank (rankPaths), or the dashboard's when a deny router can match its host
+	inspect      bool              // true when proximo.inspect routes this container through the Inspection hop
+	mw           middlewareSet     // curated proximo middlewares (auth/cors/headers) attached to the router
+	tcpPorts     []int             // TCP backend ports (proximo.tcp.port/.ports); non-empty makes the container TCP-routed instead of HTTP
+	tcpTLS       string            // TCP TLS mode: tcpTLSTerminate (default) or tcpTLSPassthrough (only meaningful when tcpPorts is set)
+	addr         string            // the container's address on Docker's default bridge when that is how it is reached; "" when its name resolves. Read via backend()
+	servers      []string          // backend hosts for the load balancer; read via backends(), never directly (nil means the single backend rc.backend(); >1 => round-robin replicas)
+	ns           string            // Namespace: the Compose project name (see namespaceOf); "" outside a project
+	service      string            // Compose service name; with ns it names the route's files (see safeBase)
+	qual         map[string]string // declared host -> the qualified host derived from it; nil when there is no Namespace. Written once by qualifyHosts and never mutated after.
+	nativeSNI    []string          // the dashboard's host, in each spelling a native TCP rule on this container names it; reported only (see reservedSNI)
+	natives      []string          // hosts a native HTTP rule on this container claims; Traefik's Docker provider routes them, so proximo never stands a second router on one
+	share        bool              // true when proximo.share asks for the route to be served on its peer names too (HTTP routes only)
+	shareTCP     bool              // proximo.share asked for on a TCP route, where it is ignored
+	inspectNote  string            // why proximo.inspect was asked for and could not be honoured, for status to show
+	withheld     bool              // a proximo route the plan does not serve, reduced to its claims (see withheldClaims)
+	denied       []denyRule        // native rules the watcher blocks, on an entry of deniedNatives only
+	peer         []string          // the peer names served, derived after resolution; never merged into hosts, which feed the local CA's SANs and the Collision detector
+	gateway      []string          // the gateway names served, derived after resolution like peer; on the local router and the local CA's leaf too, for this machine's own browser
+	gatewayNotes map[string]string // why a Bare host has no gateway name, by host
 }
 
 // qualifyHosts gives every declared host under tld the qualified counterpart
@@ -428,7 +430,7 @@ func (w *Watcher) reconcile(ctx context.Context) error {
 	traefikID, traefikNets := findStackContainer(containers, traefikRole)
 	if traefikID == "" {
 		// Traefik not running yet: the inventory says every route is down.
-		w.writeInventory(planRoutes(ctx, w.cli.ContainerInspect, containers, w.tld, PeerNames{}).rows)
+		w.writeInventory(planRoutes(ctx, w.cli.ContainerInspect, containers, w.tld, ShareNames{}).rows)
 		// No route is served, so the warnings no longer hold: say them again
 		// when Traefik is back.
 		w.loggedWarnings = map[string]bool{}
@@ -441,7 +443,7 @@ func (w *Watcher) reconcile(ctx context.Context) error {
 
 	// Read afresh each pass, so the stack picks up a ceremony at the next
 	// reconcile; nil on a machine that has not opted in, or one missing a value.
-	peer := loadPeerMaterial(w.caDir)
+	peer := loadShareMaterial(w.caDir)
 	plan := planRoutes(ctx, w.cli.ContainerInspect, containers, w.tld, peer.Names())
 
 	w.syncNetworks(ctx, "traefik", traefikID, traefikNets, plan.traefikNets)
@@ -727,8 +729,29 @@ func portFromExposed(ports network.PortSet) (port, count int, ok bool) {
 // `&&` binds across all hosts (`(Host(a) || Host(b)) && PathPrefix(/p)`).
 func routerRule(rc routedContainer) string { return hostRule(rc.hosts, rc.path) }
 
+// localHosts are the names the local CA signs for the route: its hosts, and its
+// gateway names, which the gateway cannot carry back to the machine that serves
+// them (docs/adr/0015).
+func (rc routedContainer) localHosts() []string { return union(rc.hosts, rc.gateway) }
+
+// sharedHosts are the names the route answers on over the mesh.
+func (rc routedContainer) sharedHosts() []string { return union(rc.peer, rc.gateway) }
+
+// sharedHTTP reports a route that proximo.share applies to.
+func (rc routedContainer) sharedHTTP() bool { return rc.share && !rc.isTCP() && !rc.internal }
+
+func union(a, b []string) []string {
+	out := slices.Clone(a)
+	for _, h := range b {
+		if !slices.Contains(out, h) {
+			out = append(out, h)
+		}
+	}
+	return out
+}
+
 // hostRule is routerRule over any host set: the local router's hosts, or the
-// peer router's peer names.
+// names a colleague asks for.
 func hostRule(hosts []string, path string) string {
 	rules := make([]string, 0, len(hosts))
 	for _, h := range hosts {
@@ -747,7 +770,7 @@ func hostRule(hosts []string, path string) string {
 // renderRouter renders the Traefik dynamic config (HTTP router + service) for a
 // single proximo-routed container. Hosts are validated to a hostname charset
 // before reaching here, so templating them into the rule is safe. When rc.path
-// is set the router rule gains a PathPrefix matcher and a prefix-length priority
+// is set the router rule gains a PathPrefix matcher and a priority
 // so the most specific prefix wins; when rc.strip is also set a StripPrefix
 // middleware removes the prefix before the backend. When rc.redirect is set it
 // additionally emits a web-entrypoint router (same rule) attached to a
@@ -788,15 +811,12 @@ func renderRouter(rc routedContainer) []byte {
 	var b strings.Builder
 	// writeRuleAndService emits the rule, prefix-length priority, and service —
 	// shared verbatim by the HTTPS routers and the optional web (redirect)
-	// router. Priority from prefix byte length makes the most specific prefix
-	// win, and keeps a bare host (no priority => Traefik default) below any
-	// PathPrefix.
+	// router. rankPaths decides the priority of a path route; a bare host has none
+	// and keeps Traefik's default.
 	writeRuleAndService := func(rule string) {
 		fmt.Fprintf(&b, "      rule: %q\n", rule)
-		if rc.path != "" {
-			fmt.Fprintf(&b, "      priority: %d\n", len(rc.path))
-		} else if rc.priority != 0 {
-			fmt.Fprintf(&b, "      priority: %d\n", rc.priority)
+		if priority := max(rc.priority, len(rc.path)); priority != 0 {
+			fmt.Fprintf(&b, "      priority: %d\n", priority)
 		}
 		fmt.Fprintf(&b, "      service: %s\n", service)
 	}
@@ -831,8 +851,13 @@ func renderRouter(rc routedContainer) []byte {
 		b.WriteString("      middlewares:\n")
 		fmt.Fprintf(&b, "        - %s\n", redirectID)
 	}
-	if len(rc.peer) > 0 {
-		writeTLSRouter(id+"-peer", peerEntryPoint, hostRule(rc.peer, rc.path))
+	// A router of its own: in the local one, the longer rule would change which
+	// requests for the TLD it wins.
+	if len(rc.gateway) > 0 {
+		writeTLSRouter(id+"-gateway", "websecure", hostRule(rc.gateway, rc.path))
+	}
+	if shared := rc.sharedHosts(); len(shared) > 0 {
+		writeTLSRouter(id+"-peer", peerEntryPoint, hostRule(shared, rc.path))
 	}
 	// middlewares: is a sibling of routers:/services: under http:, so emitting
 	// it here (before services) is order-free. The curated, strip, and redirect

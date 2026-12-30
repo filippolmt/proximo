@@ -109,7 +109,7 @@ func TestConvergeStartsPeerDNSApart(t *testing.T) {
 	if err := convergeWith(convergeDeps{c, fakeStackReader{}, io.Discard}, "test", ConvergeOpts{Image: "ghcr.io/filippolmt/proximo:v0.1.0"}); err != nil {
 		t.Fatalf("a peer DNS failure failed the converge: %v", err)
 	}
-	want := append(composeConvergeCmds("ghcr.io/filippolmt/proximo:v0.1.0", false), peerUpCmd)
+	want := append(composeConvergeCmds("ghcr.io/filippolmt/proximo:v0.1.0", false), peerUpCmd(peerRoles))
 	if !slices.EqualFunc(c.cmds, want, slices.Equal[[]string]) {
 		t.Errorf("ran %v, want %v", c.cmds, want)
 	}
@@ -312,7 +312,7 @@ func TestConvergeRemovesARelayThatReachesEveryRouteFirst(t *testing.T) {
 		return c.cmds
 	}
 	converge()
-	usual := append(composeConvergeCmds(img, false), peerUpCmd)
+	usual := append(composeConvergeCmds(img, false), peerUpCmd(peerRoles))
 	if got := converge(); !slices.EqualFunc(got, usual, slices.Equal[[]string]) {
 		t.Errorf("a current relay: ran %v, want %v", got, usual)
 	}

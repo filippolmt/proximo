@@ -73,7 +73,7 @@ http:
       entryPoints:
         - websecure
       rule: "(Host(`all.test`) || Host(`all.example.com`) || Host(`all.shop.test`)) && PathPrefix(`/api`)"
-      priority: 4
+      priority: 22
       service: proximo-shop-all
       middlewares:
         - proximo-shop-all-auth
@@ -86,7 +86,7 @@ http:
       entryPoints:
         - web
       rule: "(Host(`all.test`) || Host(`all.example.com`) || Host(`all.shop.test`)) && PathPrefix(`/api`)"
-      priority: 4
+      priority: 22
       service: proximo-shop-all
       middlewares:
         - proximo-shop-all-redirect

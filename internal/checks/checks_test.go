@@ -92,7 +92,7 @@ func TestHealthyMachineFailsNothing(t *testing.T) {
 	rep := Run(context.Background(), All(healthyEnv()))
 	// A healthy machine that has not opted in to sharing skips the peer
 	// Checks; TestPeerChecksSkippedUnconfigured asserts they pass on one that has.
-	peer := map[string]bool{IDPeerIntermediate: true, IDPeerRoutes: true, IDPeerDNS: true, IDPeerRelay: true, IDMesh: true}
+	peer := map[string]bool{IDPeerIntermediate: true, IDPeerRoutes: true, IDPeerDNS: true, IDPeerRelay: true, IDMesh: true, IDGatewayNames: true}
 	for _, o := range rep.Outcomes {
 		if peer[o.Check.ID] {
 			continue
@@ -577,7 +577,7 @@ func TestPreflightIsTheSubsetThatNeedsNoInstall(t *testing.T) {
 			t.Error("install is gated on Traefik answering")
 		}
 	}
-	// `up` changes no host configuration, so it must not be gated on whether
+	// `up` writes no trust store, so it must not be gated on whether
 	// browser trust could be installed.
 	for _, c := range Preflight(healthyEnv()) {
 		if c.ID == IDCertutil {

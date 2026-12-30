@@ -1,0 +1,221 @@
+-- networks --
+connect traefik one-net
+connect traefik shop-api-1-net
+connect traefik shop-web-1-net
+connect traefik two-net
+connect traefik zed-net
+disconnect traefik gone-net
+-- certs/dashboard.crt --
+names [traefik.test]
+-- certs/default.pem --
+names []
+-- certs/one.crt --
+names [a-b--studio-01.web.example.com a.b.test]
+-- certs/shop-api.crt --
+names [api--studio-01.web.example.com api.shop.test api.test]
+-- certs/shop-web.crt --
+names [web.shop.test web.test]
+-- certs/two.crt --
+names [a-b.test]
+-- certs/zed.crt --
+names [zed--studio-01.web.example.com zed.test]
+-- proximo-dashboard.yml --
+http:
+  routers:
+    proximo-dashboard:
+      entryPoints:
+        - websecure
+      rule: "Host(`traefik.test`)"
+      service: api@internal
+      tls: {}
+    proximo-dashboard-redirect:
+      entryPoints:
+        - web
+      rule: "Host(`traefik.test`)"
+      service: api@internal
+      middlewares:
+        - proximo-dashboard-redirect
+  middlewares:
+    proximo-dashboard-redirect:
+      redirectScheme:
+        scheme: https
+        permanent: false
+-- proximo-route-one.yml --
+http:
+  routers:
+    proximo-one:
+      entryPoints:
+        - websecure
+      rule: "Host(`a.b.test`)"
+      service: proximo-one
+      tls: {}
+    proximo-one-gateway:
+      entryPoints:
+        - websecure
+      rule: "Host(`a-b--studio-01.web.example.com`)"
+      service: proximo-one
+      tls: {}
+    proximo-one-peer:
+      entryPoints:
+        - peer,proximo
+      rule: "Host(`a-b--studio-01.web.example.com`)"
+      service: proximo-one
+      tls: {}
+  services:
+    proximo-one:
+      loadBalancer:
+        servers:
+          - url: "http://one:80"
+-- proximo-route-shop-api.yml --
+http:
+  routers:
+    proximo-shop-api:
+      entryPoints:
+        - websecure
+      rule: "Host(`api.test`) || Host(`api.shop.test`)"
+      service: proximo-shop-api
+      tls: {}
+    proximo-shop-api-gateway:
+      entryPoints:
+        - websecure
+      rule: "Host(`api--studio-01.web.example.com`)"
+      service: proximo-shop-api
+      tls: {}
+    proximo-shop-api-peer:
+      entryPoints:
+        - peer,proximo
+      rule: "Host(`api--studio-01.web.example.com`)"
+      service: proximo-shop-api
+      tls: {}
+  services:
+    proximo-shop-api:
+      loadBalancer:
+        servers:
+          - url: "http://shop-api-1:80"
+-- proximo-route-shop-web.yml --
+http:
+  routers:
+    proximo-shop-web:
+      entryPoints:
+        - websecure
+      rule: "Host(`web.test`) || Host(`web.shop.test`)"
+      service: proximo-shop-web
+      tls: {}
+  services:
+    proximo-shop-web:
+      loadBalancer:
+        servers:
+          - url: "http://shop-web-1:80"
+-- proximo-route-two.yml --
+http:
+  routers:
+    proximo-two:
+      entryPoints:
+        - websecure
+      rule: "Host(`a-b.test`)"
+      service: proximo-two
+      tls: {}
+  services:
+    proximo-two:
+      loadBalancer:
+        servers:
+          - url: "http://two:80"
+-- proximo-route-zed.yml --
+http:
+  routers:
+    proximo-zed:
+      entryPoints:
+        - websecure
+      rule: "Host(`zed.test`) || Host(`zed--studio-01.web.example.com`)"
+      service: proximo-zed
+      tls: {}
+    proximo-zed-gateway:
+      entryPoints:
+        - websecure
+      rule: "Host(`zed--studio-01.web.example.com`)"
+      service: proximo-zed
+      tls: {}
+    proximo-zed-peer:
+      entryPoints:
+        - peer,proximo
+      rule: "Host(`zed--studio-01.web.example.com`)"
+      service: proximo-zed
+      tls: {}
+  services:
+    proximo-zed:
+      loadBalancer:
+        servers:
+          - url: "http://zed:80"
+-- proximo-tls.yml --
+tls:
+  stores:
+    default:
+      defaultCertificate:
+        certFile: $DYNAMIC/certs/default.pem
+        keyFile: $DYNAMIC/certs/default-key.pem
+  certificates:
+    - certFile: $DYNAMIC/certs/dashboard.crt
+      keyFile: $DYNAMIC/certs/dashboard.key
+    - certFile: $DYNAMIC/certs/one.crt
+      keyFile: $DYNAMIC/certs/one.key
+    - certFile: $DYNAMIC/certs/shop-api.crt
+      keyFile: $DYNAMIC/certs/shop-api.key
+    - certFile: $DYNAMIC/certs/shop-web.crt
+      keyFile: $DYNAMIC/certs/shop-web.key
+    - certFile: $DYNAMIC/certs/two.crt
+      keyFile: $DYNAMIC/certs/two.key
+    - certFile: $DYNAMIC/certs/zed.crt
+      keyFile: $DYNAMIC/certs/zed.key
+-- inventory --
+{
+  "routes": [
+    {
+      "container": "two",
+      "scheme": "https",
+      "bare": "a-b.test"
+    },
+    {
+      "container": "one",
+      "scheme": "https",
+      "bare": "a.b.test",
+      "gateway": "a-b--studio-01.web.example.com"
+    },
+    {
+      "container": "shop-api-1",
+      "scheme": "https",
+      "bare": "api.test",
+      "qualified": "api.shop.test",
+      "gateway": "api--studio-01.web.example.com"
+    },
+    {
+      "container": "proximo-traefik-1",
+      "scheme": "https",
+      "bare": "traefik.test"
+    },
+    {
+      "container": "shop-web-1",
+      "scheme": "https",
+      "bare": "web.test",
+      "qualified": "web.shop.test"
+    },
+    {
+      "container": "zed",
+      "scheme": "https",
+      "bare": "zed--studio-01.web.example.com"
+    },
+    {
+      "container": "zed",
+      "scheme": "https",
+      "bare": "zed.test",
+      "gateway": "zed--studio-01.web.example.com"
+    }
+  ]
+}
+-- status --
+Backends=1 | Container=two | GatewayNote=the gateway name a-b--studio-01.web.example.com already belongs to one | Host=a-b.test | Share=true | URL=https://a-b.test
+Backends=1 | Container=one | Gateway=a-b--studio-01.web.example.com | Host=a.b.test | Share=true | URL=https://a.b.test
+Backends=1 | Container=shop-api-1 | Gateway=api--studio-01.web.example.com | Host=api.test | Qualified=api.shop.test | Share=true | URL=https://api.test
+Container=proximo-traefik-1 | Host=traefik.test | URL=https://traefik.test
+Backends=1 | Container=shop-web-1 | Host=web.test | Qualified=web.shop.test | URL=https://web.test
+Backends=1 | Container=zed | Host=zed--studio-01.web.example.com | Share=true | ShareOutside=true | URL=https://zed--studio-01.web.example.com
+Backends=1 | Container=zed | Gateway=zed--studio-01.web.example.com | Host=zed.test | Share=true | URL=https://zed.test

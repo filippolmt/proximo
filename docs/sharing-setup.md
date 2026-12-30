@@ -6,6 +6,9 @@ The steps to go from nothing to a colleague opening a page that runs on your
 machine. [Sharing a route with colleagues](sharing.md) explains why each step
 exists and what it guarantees. This guide is the order to do them in.
 
+A team that has an HTTPS reverse proxy on its mesh needs none of this: see
+[Sharing through a gateway](sharing.md#sharing-through-a-gateway).
+
 Every value is a placeholder: the Peer suffix `mesh.internal`, the machine
 label `studio-01`, and `<mesh-ip>` for a machine's own address on the mesh.
 

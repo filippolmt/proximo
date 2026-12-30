@@ -112,11 +112,7 @@ func newStatusCmd() *cobra.Command {
 			// rule the watcher serves peer routers by, so the table, the --json
 			// document and the inventory file agree.
 			sharing := docker.ReadSharing(cfg)
-			var peer docker.PeerNames
-			if sharing.State >= docker.SharingServed {
-				peer = sharing.Names
-			}
-			routes, err := docker.Routes(ctx, cfg.TLD, peer)
+			routes, err := docker.Routes(ctx, cfg.TLD, sharing.Served())
 			if err != nil {
 				return err
 			}
@@ -144,18 +140,23 @@ func newStatusCmd() *cobra.Command {
 				fmt.Fprintln(out, "No routed containers.")
 				return nil
 			}
-			// The MIDDLEWARES and PEER columns appear only when at least one route
-			// needs them, so the common listing stays a two-column table.
+			// The MIDDLEWARES, PEER and GATEWAY columns appear only when at least one
+			// route needs them, so the common listing stays a two-column table.
 			anyMW, anyPeer := false, false
 			for _, r := range routes {
 				anyMW = anyMW || len(r.Middlewares) > 0
 				anyPeer = anyPeer || r.Share || r.ShareTCP
 			}
+			anyGateway := anyPeer && sharing.Gateway.Configured
+			anyPeer = anyPeer && !sharing.GatewayOnly()
 
 			w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
 			header := []string{"CONTAINER", "URL"}
 			if anyPeer {
 				header = append(header, "PEER")
+			}
+			if anyGateway {
+				header = append(header, "GATEWAY")
 			}
 			if anyMW {
 				header = append(header, "MIDDLEWARES")
@@ -174,6 +175,9 @@ func newStatusCmd() *cobra.Command {
 				cells := []string{r.Container, val}
 				if anyPeer {
 					cells = append(cells, peerCell(r, sharing))
+				}
+				if anyGateway {
+					cells = append(cells, gatewayCell(r, sharing))
 				}
 				if anyMW {
 					cells = append(cells, strings.Join(r.Middlewares, ", "))
@@ -197,12 +201,10 @@ func newStatusCmd() *cobra.Command {
 // names that do not resolve says so — a fact, never a command. With the mesh
 // down the cell is unchanged: proximo cannot observe it.
 func peerCell(r docker.Route, sharing docker.Sharing) string {
-	switch {
-	case r.ShareTCP:
-		return warnPrefix + "proximo.share ignored on a TCP route"
-	case !r.Share:
-		return ""
-	case sharing.State < docker.SharingServed:
+	if !r.Share {
+		return unsharedCell(r)
+	}
+	if sharing.State < docker.SharingServed {
 		return fmt.Sprintf("%sproximo.share is set; not served on its peer names (%s)", warnPrefix, sharing.MissingNote())
 	}
 	var cell string
@@ -220,4 +222,29 @@ func peerCell(r docker.Route, sharing docker.Sharing) string {
 		cell += fmt.Sprintf("  %sthese names do not resolve (%s)", warnPrefix, sharing.MissingNote())
 	}
 	return cell
+}
+
+// unsharedCell is the PEER and the GATEWAY cell of a route that is not shared.
+func unsharedCell(r docker.Route) string {
+	if r.ShareTCP {
+		return warnPrefix + "proximo.share ignored on a TCP route"
+	}
+	return ""
+}
+
+// gatewayCell renders a route's GATEWAY cell: its gateway name, or what keeps
+// the route from having one or the gateway from reaching it. Whether the gateway serves the name is not
+// something proximo can observe.
+func gatewayCell(r docker.Route, sharing docker.Sharing) string {
+	switch {
+	case !r.Share:
+		return unsharedCell(r)
+	case len(sharing.Gateway.Missing) > 0:
+		return fmt.Sprintf("%sproximo.share is set; the gateway cannot reach it (%s)", warnPrefix, sharing.Gateway.MissingNote())
+	case r.GatewayNote != "":
+		return warnPrefix + r.GatewayNote
+	case r.Gateway == "":
+		return ""
+	}
+	return "https://" + r.Gateway
 }

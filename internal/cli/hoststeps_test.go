@@ -73,6 +73,19 @@ func TestRevertStepsRunsInReverse(t *testing.T) {
 	}
 }
 
+// A step with no apply was applied by another command: a failed install leaves it.
+func TestApplyStepsLeavesARevertOnlyStep(t *testing.T) {
+	r := &recordRunner{}
+	revertOnly := recStep(r, "b", false)
+	revertOnly.apply = nil
+	if err := applySteps(io.Discard, []hostStep{recStep(r, "a", false), revertOnly, recStep(r, "c", true)}); err == nil {
+		t.Fatal("applySteps should return the failing step's error")
+	}
+	if want := []string{"apply a", "apply c", "revert a"}; !slices.Equal(r.calls, want) {
+		t.Errorf("sequence = %v, want %v", r.calls, want)
+	}
+}
+
 func TestApplyStepsRollsBackAppliedPrefixOnFailure(t *testing.T) {
 	r := &recordRunner{}
 	// b fails mid-apply; a (the applied prefix) must be reverted, c never starts.

@@ -13,14 +13,14 @@ proximo <command> [args]
 | Command | Summary | Needs sudo | Needs Docker |
 | --- | --- | --- | --- |
 | [`install`](#proximo-install) | Full host setup + start the stack | yes | yes |
-| [`up`](#proximo-up) | Start the stack only (`--observability` adds the dashboards) | no | yes |
+| [`up`](#proximo-up) | Start the stack only (`--observability` adds the dashboards) | only for a new [gateway name](sharing.md#sharing-through-a-gateway) | yes |
 | [`down`](#proximo-down) | Stop the stack only | no | yes |
-| [`update`](#proximo-update) | Converge the running stack to the installed CLI | no | yes |
+| [`update`](#proximo-update) | Converge the running stack to the installed CLI | only for a new [gateway name](sharing.md#sharing-through-a-gateway) | yes |
 | [`trust [team-root.crt]`](#proximo-trust) | Re-trust the local CA (system + NSS), stack-safe; with a team root, enrol this machine to open shared routes | yes | no |
 | [`status`](#proximo-status) | List routed containers and URLs | no | yes |
 | [`doctor`](#proximo-doctor) | Report every check, with a remedy per failure | no | no |
 | [`config tld <tld>`](#proximo-config-tld) | Change the routed TLD | yes | yes |
-| [`config subnet <cidr>`](#proximo-config-subnet) | Move the stack network to another IPv4 subnet | no | yes |
+| [`config subnet <cidr>`](#proximo-config-subnet) | Move the stack network to another IPv4 subnet | only for a new [gateway name](sharing.md#sharing-through-a-gateway) | yes |
 | [`config ca-path`](#proximo-config-ca-path) | Print the local CA certificate path | no | no |
 | [`config inventory-dir`](#proximo-config-inventory-dir) | Print the directory holding the effective-route inventory | no | no |
 | [`config machine <label>`](#proximo-config-machine) | Set this machine's label in its peer names | no | no |
@@ -29,6 +29,7 @@ proximo <command> [args]
 | [`config team-root <path>`](#proximo-config-team-root) | Point proximo at the team root certificate | no | no |
 | [`config csr [<label> <mesh-ip>]`](#proximo-config-csr) | Print this machine's CSR for its intermediate; with both arguments, set `machine` and `address` first | no | no |
 | [`config intermediate <file>`](#proximo-config-intermediate) | Install the intermediate signed from that CSR | no | no |
+| [`config gateway-suffix <suffix>`](#proximo-config-gateway-suffix) | Set the suffix the team's gateway serves shared routes under | no | no |
 | [`config mesh-remedy <command>`](#proximo-config-mesh-remedy) | Set the Remedy the `mesh` Check offers | no | no |
 | [`config unset <value>`](#proximo-config-unset) | Return a peer-sharing value to unconfigured | no | no |
 | [`skill install`](#proximo-skill-install) | Install the agent Skill for the coding agents on this host | no | no |
@@ -70,7 +71,9 @@ list and exactly what it writes to your host.
 
 ## proximo up
 
-Start (or rebuild) the embedded stack **without** touching host configuration.
+Start (or rebuild) the embedded stack. The only host configuration it touches is the
+resolver of [gateway names](sharing.md#sharing-through-a-gateway), on a machine that
+has any.
 Use it after a reboot or a `down`.
 
 ```sh
@@ -126,6 +129,13 @@ address is held by no interface of this machine — and exits 0, because `.test`
 works. A peer-side failure never fails
 the command that serves `.test`.
 
+**Gateway names.** With a [gateway suffix](#proximo-config-gateway-suffix)
+configured, `up` makes the gateway names of the shared routes resolve to this
+machine, on this machine. It is the one host change `up` makes: it asks for a
+password when the set of names changes, and never otherwise. When it cannot, it warns
+and exits 0. A container still starting is included. Every command that restarts the
+stack does the same: `install`, `update`, `config tld` and `config subnet`.
+
 ## proximo down
 
 Stop and remove the stack containers — the core services **and** the opt-in
@@ -164,7 +174,9 @@ proximo update --image <ref>      # same escape hatch as `up --image`
 - **Idempotent**: prints "up to date" and recreates nothing when the stack
   already matches the CLI — and never says so while an `--image` override is in
   effect, because then the stack is not running the CLI's image.
-- **Never needs sudo**: Docker operations only — no resolver or CA changes.
+- **Needs no sudo**: Docker operations only — no CA change, and no resolver change
+  except for a new [gateway name](sharing.md#sharing-through-a-gateway), as with `up`.
+  Without a password that one is a warning, and the exit code stays 0.
 - **Soft no-op**: when Docker is unreachable or no stack is running it reports
   that the update will apply on the next `proximo up` and exits 0, so calling it
   from automation cannot fail a build.
@@ -375,7 +387,7 @@ changed, `doctor` because there is something to do about it.
 
 A `PEER` column appears
 **only when at least one route carries `proximo.share`**, the way `MIDDLEWARES`
-appears only when needed. Order: `CONTAINER | URL | PEER | MIDDLEWARES`. The cell
+appears only when needed. Order: `CONTAINER | URL | PEER | GATEWAY | MIDDLEWARES`. The cell
 mirrors the `URL` cell — the Bare peer name with `https://`, the Qualified one
 bare after `  + `:
 
@@ -413,6 +425,16 @@ web            https://app.test  + app.shop.test            ⚠ proximo.share is
 - `proximo.path` is not printed, here or in `URL`.
 
 There is no clipboard flag.
+
+### The GATEWAY column
+
+It appears when a route carries `proximo.share` and a
+[gateway suffix](#proximo-config-gateway-suffix) is configured, after `PEER`, which is
+left out on a machine with no Peer suffix. The cell is the route's gateway name with
+`https://`: the name to create on the gateway, and the one to send. With the machine
+label or the address missing it warns and names what is missing, and with the name
+[already taken](routing.md#proximoshare--share-a-route-with-colleagues) on this machine it says by which container. It never says that
+the gateway serves the name, which proximo cannot see.
 
 ### --json
 
@@ -457,6 +479,8 @@ so such a tool reads the names here rather than from labels.
   them, kept apart from the `.test` hosts so a tool pins only the names it means
   to. They are present even before `address` is set — Traefik answers on them —
   though the `PEER` column then adds a warning, because they resolve nowhere yet.
+- `gateway` is the [gateway name](sharing.md#sharing-through-a-gateway) of a served
+  entry's `bare` host, when a gateway suffix is configured.
 - **The contract**: a field is omitted when it has no value, except
   `collision.served_by`, always present in a `collision`; fields are only ever
   added, never renamed or removed. Exit codes and stderr are the table's, and on
@@ -557,7 +581,7 @@ touches. Both print only what failed.
 
 ### The peer Checks
 
-Five Checks. On a machine
+Six Checks. On a machine
 that has not opted in, every one of them is Skipped, and `dns-server` and
 `dns-resolver` return exactly the Result they return on a machine that never
 configured a peer value ([constraint 9](sharing.md#constraints)).
@@ -567,8 +591,9 @@ configured a peer value ([constraint 9](sharing.md#constraints)).
 | `peer-intermediate` | The machine's intermediate is valid for at least 30 more days | — | no intermediate installed, or `machine` or `peer-suffix` unset | `proximo config csr` |
 | `peer-routes` | Every shared route is served on its peer names | `stack` | `machine` or `peer-suffix` unset | the `proximo config` command for the first missing value, else `docker inspect <container>` |
 | `peer-dns` | The proximo DNS server answers the Peer suffix | `stack` | `machine` or `peer-suffix` unset, `address` unset or not IPv4, or the machine cannot reach its own mesh address | `proximo up` |
-| `peer-relay` | Traefik answers TLS on the mesh address, through the peer relay | `stack` | `machine` or `peer-suffix` unset, `address` unset or not IPv4, or the machine cannot reach its own mesh address | `proximo up` |
+| `peer-relay` | Traefik answers TLS on the mesh address, through the peer relay | `stack` | `machine` unset, or both `peer-suffix` and `gateway-suffix`, `address` unset or not IPv4, or the machine cannot reach its own mesh address | `proximo up` |
 | `mesh` | This machine's peer names resolve through the system resolver | `peer-dns` | only by inheritance from `peer-dns` | the configured `mesh-remedy`, else `scutil --dns` (macOS) / `resolvectl status` (Linux) |
+| `gateway-names` | This machine opens its own gateway names itself | `stack`, `dns-server` | `gateway-suffix` unset | the `proximo config` command for the first missing value, else `proximo up`; when the resolver cannot be asked, the command `mesh` falls back to |
 
 - **`peer-intermediate`** Fails under 30 days and when expired, so `doctor` exits
   non-zero a month ahead. Without it, proximo would go on issuing valid leaves
@@ -611,6 +636,12 @@ configured a peer value ([constraint 9](sharing.md#constraints)).
   proximo. It runs without `mesh-remedy`: the environment answers, only a
   declared cure would be missing, and the platform command shows whether a
   resolver exists for the suffix and where it points.
+
+- **`gateway-names`** asks the system resolver for the gateway name of every shared
+  route and requires `127.0.0.1`
+  ([why](sharing.md#sharing-through-a-gateway)). It says nothing about the gateway,
+  which proximo cannot see. With a gateway and no Peer suffix, `peer-relay` runs
+  too, for a gateway name, and the other four are Skipped.
 
 `peer-dns` and `mesh` are one answer, as `dns-server` and `dns-resolver` are:
 `peer-dns` failing means proximo does not answer on the mesh address; `peer-dns`
@@ -809,6 +840,8 @@ proximo config tld internal    # containers become reachable at <name>.internal
   the value is lowercased).
 - `.local` is **rejected** — it is reserved for mDNS (Bonjour/Avahi) and
   overriding it breaks real `.local` devices on your network.
+- A TLD that would cover the configured Peer suffix or Gateway suffix is **refused**:
+  proximo would answer the names of colleagues with this machine.
 - No-op (with a message) when the TLD is already set.
 
 Default TLD is `.test` (reserved by RFC 6761, never collides with mDNS).
@@ -927,7 +960,8 @@ proximo config machine <label>
 Set this machine's label in its peer names.
 
 - **Refused**: anything that is not a single DNS label of `[a-z0-9-]` (lowercased,
-  as `config tld` does), or longer than 63 octets.
+  as `config tld` does), longer than 63 octets, or with two dashes in a row, which
+  separate the host from the machine in a [gateway name](sharing.md#sharing-through-a-gateway).
 - **Printed on every set, unconditionally**: the rule — the label names a
   machine, not a person; colleagues bookmark it and write it into READMEs, so it
   must be neutral and stable (`studio-01`, never a person's name, a model or an
@@ -970,6 +1004,27 @@ Set the Peer suffix every peer name lives under.
 
   The rule is deliberately not "avoid reserved names": proximo depends on `.test`
   being reserved.
+
+## proximo config gateway-suffix
+
+```sh
+proximo config gateway-suffix <suffix>
+```
+
+Set the suffix under which the team's
+[gateway](sharing.md#sharing-through-a-gateway) serves shared routes: with
+`web.example.com`, `api.test` on the machine `studio-01` answers on
+`api--studio-01.web.example.com`. There is no default. It needs
+[`config machine`](#proximo-config-machine) and
+[`config address`](#proximo-config-address), and no team root.
+
+- **Refused**: fewer than two DNS labels, a suffix under `.local`, and one under the
+  configured TLD, which proximo's own DNS answers.
+- **It takes effect at the next `proximo up`**, which also makes the names resolve to
+  this machine on this machine. That is a host change and asks for a password, only
+  when a shared route has a name not configured yet. Without one, `up` warns and
+  finishes.
+- **It prints what the gateway must do**, every time: proximo cannot check it.
 
 ## proximo config address
 
@@ -1088,7 +1143,7 @@ command instead. It is an override, never a prerequisite.
 ## proximo config unset
 
 ```sh
-proximo config unset <machine|peer-suffix|address|team-root|intermediate|mesh-remedy>
+proximo config unset <machine|peer-suffix|gateway-suffix|address|team-root|intermediate|mesh-remedy>
 ```
 
 Return one peer-sharing value to its unconfigured state; a materialized stack
@@ -1161,7 +1216,8 @@ proximo uninstall
    and changes nothing. When the `docker` command is gone, it warns that the
    stack was not stopped and goes on: with an engine that still runs, remove the
    containers, networks and images of the Compose project `proximo` yourself.
-2. Remove the host resolver config for the TLD (and reload the resolver on
+2. Remove the host resolver config for the TLD and for the
+   [gateway names](sharing.md#sharing-through-a-gateway) (and reload the resolver on
    Linux).
 3. Remove CA trust from the NSS and system stores.
 4. Remove the [agent Skill](skill.md) copies proximo installed and left

@@ -31,13 +31,25 @@ const (
 // starts here and asks its own question of it.
 type Sharing struct {
 	State SharingState
-	// Names is what peer names derive from: the zero value when not configured.
-	Names PeerNames
+	// Names is what the peer names and the gateway names derive from, each suffix
+	// empty when its names cannot be derived.
+	Names ShareNames
 	// Missing lists the values this machine lacks, as the words of the config
 	// subcommands, in the order `proximo status` names them. A value that cannot
 	// be used is missing: an Intermediate constrained to another machine label
 	// or Peer suffix, an address that is not IPv4.
 	Missing []string
+	// Gateway is the same question for the gateway names. They need no
+	// certificate of the team's, so they do not take part in State.
+	Gateway GatewaySharing
+}
+
+// GatewaySharing is how far this machine is configured to share through a
+// gateway: Missing uses the words of Sharing.Missing, and is nil when no Gateway
+// suffix is configured.
+type GatewaySharing struct {
+	Configured bool
+	Missing    []string
 }
 
 // ReadSharing is SharingOf with the installed Intermediate; one that cannot be
@@ -71,6 +83,16 @@ func SharingOf(cfg config.Config, intermediate *x509.Certificate) Sharing {
 			s.Missing = append(s.Missing, v.name)
 		}
 	}
+	if s.Gateway.Configured = cfg.GatewaySuffix != ""; s.Gateway.Configured {
+		for _, v := range []string{"machine", "address"} {
+			if s.lacks(v) {
+				s.Gateway.Missing = append(s.Gateway.Missing, v)
+			}
+		}
+		if cfg.Machine != "" {
+			s.Names = ShareNames{Machine: cfg.Machine, GatewaySuffix: cfg.GatewaySuffix}
+		}
+	}
 	switch {
 	case s.lacks("machine") || s.lacks("peer-suffix"):
 		return s
@@ -81,29 +103,61 @@ func SharingOf(cfg config.Config, intermediate *x509.Certificate) Sharing {
 	default:
 		s.State = SharingResolvable
 	}
-	s.Names = PeerNames{Machine: cfg.Machine, Suffix: cfg.PeerSuffix}
+	s.Names.Machine, s.Names.PeerSuffix = cfg.Machine, cfg.PeerSuffix
 	return s
 }
 
 func (s Sharing) lacks(value string) bool { return slices.Contains(s.Missing, value) }
 
-// HasPeerServices reports whether the peer DNS service and the peer relay
-// belong in the stack: they need peer names and an address to answer with, and
-// no certificate, so the question cuts across the states.
-func (s Sharing) HasPeerServices() bool {
-	return s.State >= SharingNamesKnown && !s.lacks("address")
+// GatewayOnly reports a machine that shares through a gateway and has no Peer
+// suffix: what its peer names would lack is not missing.
+func (s Sharing) GatewayOnly() bool { return s.Gateway.Configured && s.lacks("peer-suffix") }
+
+// Served is the names the watcher serves shared routes on: peer names only once
+// there is an Intermediate to sign for them, gateway names as soon as they can
+// be derived. The zero value when there are none.
+func (s Sharing) Served() ShareNames {
+	n := s.Names
+	if s.State < SharingServed {
+		n.PeerSuffix = ""
+	}
+	if n.PeerSuffix == "" && n.GatewaySuffix == "" {
+		return ShareNames{}
+	}
+	return n
+}
+
+// PeerServices lists the roles of the peer services that belong in the stack.
+// Each needs an address to answer on and no certificate, so the question cuts
+// across the states: the peer DNS service answers peer names alone, the relay
+// carries gateway names too.
+func (s Sharing) PeerServices() []string {
+	switch {
+	case s.lacks("address"):
+		return nil
+	case s.State >= SharingNamesKnown:
+		return []string{PeerDNS.Role, PeerRelay.Role}
+	case s.Names.GatewaySuffix != "":
+		return []string{PeerRelay.Role}
+	}
+	return nil
 }
 
 // MissingNote says which values are missing: "address and intermediate are not
 // configured".
-func (s Sharing) MissingNote() string {
-	switch n := len(s.Missing); n {
+func (s Sharing) MissingNote() string { return missingNote(s.Missing) }
+
+// MissingNote is Sharing.MissingNote for what the gateway names lack.
+func (g GatewaySharing) MissingNote() string { return missingNote(g.Missing) }
+
+func missingNote(missing []string) string {
+	switch n := len(missing); n {
 	case 0:
 		return ""
 	case 1:
-		return s.Missing[0] + " is not configured"
+		return missing[0] + " is not configured"
 	default:
-		return strings.Join(s.Missing[:n-1], ", ") + " and " + s.Missing[n-1] + " are not configured"
+		return strings.Join(missing[:n-1], ", ") + " and " + missing[n-1] + " are not configured"
 	}
 }
 

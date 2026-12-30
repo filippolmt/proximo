@@ -165,7 +165,7 @@ func TestNormalizeMachine(t *testing.T) {
 	if got, err := NormalizeMachine(" Studio-01 "); err != nil || got != "studio-01" {
 		t.Fatalf("NormalizeMachine = %q, %v; want studio-01", got, err)
 	}
-	for _, raw := range []string{"", "a.b", "-x", "x_y", strings.Repeat("a", 64)} {
+	for _, raw := range []string{"", "a.b", "a--b", "-x", "x_y", strings.Repeat("a", 64)} {
 		if _, err := NormalizeMachine(raw); err == nil {
 			t.Errorf("NormalizeMachine(%q) accepted", raw)
 		}

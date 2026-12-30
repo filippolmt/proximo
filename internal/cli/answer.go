@@ -113,7 +113,7 @@ func answerTo(ctx context.Context, q question, s sources) (answer, error) {
 	// nothing is one.
 	// A configuration that cannot be read degrades to no peer names:
 	// this command serves .test, and sharing must never break it.
-	var peer docker.PeerNames
+	var peer docker.ShareNames
 	cfg, cfgErr := s.config()
 	if cfgErr == nil {
 		peer = docker.ReadSharing(cfg).Names

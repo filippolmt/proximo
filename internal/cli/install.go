@@ -42,7 +42,7 @@ func runInstall(cmd *cobra.Command) error {
 	fmt.Fprintln(out, "==> Starting the proximo stack")
 	// First-run host setup installs the canonical thing, so it also clears a
 	// sticky --image override left by an earlier `up`; Converge says so.
-	if err := docker.Converge(out, cfg.TLD, docker.ConvergeOpts{}); err != nil {
+	if err := converge(cmd.Context(), out, cfg, docker.ConvergeOpts{}); err != nil {
 		return err
 	}
 

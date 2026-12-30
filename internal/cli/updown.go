@@ -29,7 +29,7 @@ func newUpCmd() *cobra.Command {
 	)
 	cmd := &cobra.Command{
 		Use:   "up",
-		Short: "Start the proximo stack (no host-config changes)",
+		Short: "Start the proximo stack (no host-config changes but the resolver of gateway names)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			cfg, err := config.Load()
@@ -41,9 +41,9 @@ func newUpCmd() *cobra.Command {
 			}
 			opts := docker.ConvergeOpts{Image: image}
 			if withObs {
-				return upObservability(cmd, cfg.TLD, opts)
+				return upObservability(cmd, cfg, opts)
 			}
-			if err := docker.Converge(cmd.OutOrStdout(), cfg.TLD, opts); err != nil {
+			if err := converge(cmd.Context(), cmd.OutOrStdout(), cfg, opts); err != nil {
 				return err
 			}
 			refreshSkills(cmd.OutOrStdout())
@@ -60,8 +60,8 @@ func newUpCmd() *cobra.Command {
 // upObservability brings the core stack up together with the opt-in
 // observability services and runs the Beszel hub↔agent bootstrap, then prints
 // the dashboard URLs.
-func upObservability(cmd *cobra.Command, tld string, opts docker.ConvergeOpts) error {
-	out := cmd.OutOrStdout()
+func upObservability(cmd *cobra.Command, cfg config.Config, opts docker.ConvergeOpts) error {
+	out, tld := cmd.OutOrStdout(), cfg.TLD
 
 	var password string
 	opts.Prepare = func() error {
@@ -86,6 +86,7 @@ func upObservability(cmd *cobra.Command, tld string, opts docker.ConvergeOpts) e
 	if err := docker.ConvergeObservability(out, tld, opts, bootstrap); err != nil {
 		return err
 	}
+	syncGatewayNames(cmd.Context(), cfg)
 
 	refreshSkills(out)
 	fmt.Fprintln(out, "Proximo stack started with observability.")

@@ -111,15 +111,15 @@ func (d *dynamicDir) readCA() {
 }
 
 // publish makes the directory serve exactly the plan's routes, with peer leaves
-// signed from peer (nil on a machine that does not share). It returns the plan as
+// signed from material (nil on a machine that does not share). It returns the plan as
 // published: a route none of whose passwords could be hashed is withheld from it,
 // so its rows and warnings are the ones to report. A failed write is logged and
 // tried again at the next publish.
-func (d *dynamicDir) publish(plan routePlan, peer *peerMaterial) routePlan {
+func (d *dynamicDir) publish(plan routePlan, material *shareMaterial) routePlan {
 	plan = d.hashPasswords(plan)
 	d.syncRoutes(plan.routes)
 	d.readCA()
-	d.syncCerts(plan.routes, peer)
+	d.syncCerts(plan.routes, material)
 	return plan
 }
 
@@ -224,7 +224,7 @@ func (d *dynamicDir) syncRoutes(routed []routedContainer) {
 // dynamic TLS file listing those that load, and removes the leaves of containers
 // no longer routed. Without a default certificate, the first (sorted) local leaf
 // that loads backs the default store, keeping a trusted issuer.
-func (d *dynamicDir) syncCerts(routed []routedContainer, peer *peerMaterial) {
+func (d *dynamicDir) syncCerts(routed []routedContainer, material *shareMaterial) {
 	if d.ca.cert == nil {
 		// With no CA and nothing issued earlier there is nothing to serve. Leaves
 		// from an earlier run stay in service, and are still cleaned up.
@@ -252,20 +252,20 @@ func (d *dynamicDir) syncCerts(routed []routedContainer, peer *peerMaterial) {
 			continue
 		}
 		active[rc.safe] = true
-		if pair := d.leafPair(rc.safe); pair.sync(rc.safe, "certificate", slices.Sorted(slices.Values(rc.hosts)), d.ca) {
+		if pair := d.leafPair(rc.safe); pair.sync(rc.safe, "certificate", slices.Sorted(slices.Values(rc.localHosts())), d.ca) {
 			leaves = append(leaves, pair)
 			if def == (certPair{}) {
 				log.Printf("proximo watcher: no default certificate; the default store falls back to %s's", rc.safe)
 				def = pair
 			}
 		}
-		if len(rc.peer) == 0 || peer == nil {
+		if len(rc.peer) == 0 || material == nil || material.intermediate == nil {
 			continue
 		}
 		peerActive[rc.safe] = true
 		// A colleague's machine holds only the team root, so the intermediate is
 		// presented after the leaf.
-		by := signer{cert: peer.intermediate, key: peer.key, chain: peer.intPEM}
+		by := signer{cert: material.intermediate, key: material.key, chain: material.intPEM}
 		if pair := d.peerPair(rc.safe); pair.sync(rc.safe, "peer certificate", rc.peer, by) {
 			leaves = append(leaves, pair)
 		}
