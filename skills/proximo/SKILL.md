@@ -59,6 +59,8 @@ that every mutation of a machine stays a command its owner typed. Run the
 read-only commands yourself, `proximo up` when the stack is down or degraded, and
 `proximo update` or `docker restart <stack container>` when a Remedy names it:
 all three touch only the stack's containers and change nothing on the host. The
+exception is a machine whose `status` has a `GATEWAY` column: there `up` and
+`update` ask for a password when a gateway name is new, so hand those two over. The
 restart drops the connections open through Traefik. Say which command you are
 running.
 

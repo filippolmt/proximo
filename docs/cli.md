@@ -15,12 +15,12 @@ proximo <command> [args]
 | [`install`](#proximo-install) | Full host setup + start the stack | yes | yes |
 | [`up`](#proximo-up) | Start the stack only (`--observability` adds the dashboards) | only for a new [gateway name](sharing.md#sharing-through-a-gateway) | yes |
 | [`down`](#proximo-down) | Stop the stack only | no | yes |
-| [`update`](#proximo-update) | Converge the running stack to the installed CLI | no | yes |
+| [`update`](#proximo-update) | Converge the running stack to the installed CLI | only for a new [gateway name](sharing.md#sharing-through-a-gateway) | yes |
 | [`trust [team-root.crt]`](#proximo-trust) | Re-trust the local CA (system + NSS), stack-safe; with a team root, enrol this machine to open shared routes | yes | no |
 | [`status`](#proximo-status) | List routed containers and URLs | no | yes |
 | [`doctor`](#proximo-doctor) | Report every check, with a remedy per failure | no | no |
 | [`config tld <tld>`](#proximo-config-tld) | Change the routed TLD | yes | yes |
-| [`config subnet <cidr>`](#proximo-config-subnet) | Move the stack network to another IPv4 subnet | no | yes |
+| [`config subnet <cidr>`](#proximo-config-subnet) | Move the stack network to another IPv4 subnet | only for a new [gateway name](sharing.md#sharing-through-a-gateway) | yes |
 | [`config ca-path`](#proximo-config-ca-path) | Print the local CA certificate path | no | no |
 | [`config inventory-dir`](#proximo-config-inventory-dir) | Print the directory holding the effective-route inventory | no | no |
 | [`config machine <label>`](#proximo-config-machine) | Set this machine's label in its peer names | no | no |
@@ -71,7 +71,9 @@ list and exactly what it writes to your host.
 
 ## proximo up
 
-Start (or rebuild) the embedded stack **without** touching host configuration.
+Start (or rebuild) the embedded stack. The only host configuration it touches is the
+resolver of [gateway names](sharing.md#sharing-through-a-gateway), on a machine that
+has any.
 Use it after a reboot or a `down`.
 
 ```sh
@@ -130,8 +132,9 @@ the command that serves `.test`.
 **Gateway names.** With a [gateway suffix](#proximo-config-gateway-suffix)
 configured, `up` makes the gateway names of the shared routes resolve to this
 machine, on this machine. It is the one host change `up` makes: it asks for a
-password when a name is new, and never otherwise. When it cannot, it warns and
-exits 0.
+password when the set of names changes, and never otherwise. When it cannot, it warns
+and exits 0. A container still starting is included. Every command that restarts the
+stack does the same: `install`, `update`, `config tld` and `config subnet`.
 
 ## proximo down
 
@@ -171,7 +174,9 @@ proximo update --image <ref>      # same escape hatch as `up --image`
 - **Idempotent**: prints "up to date" and recreates nothing when the stack
   already matches the CLI — and never says so while an `--image` override is in
   effect, because then the stack is not running the CLI's image.
-- **Never needs sudo**: Docker operations only — no resolver or CA changes.
+- **Needs no sudo**: Docker operations only — no CA change, and no resolver change
+  except for a new [gateway name](sharing.md#sharing-through-a-gateway), as with `up`.
+  Without a password that one is a warning, and the exit code stays 0.
 - **Soft no-op**: when Docker is unreachable or no stack is running it reports
   that the update will apply on the next `proximo up` and exits 0, so calling it
   from automation cannot fail a build.
@@ -427,7 +432,8 @@ It appears when a route carries `proximo.share` and a
 [gateway suffix](#proximo-config-gateway-suffix) is configured, after `PEER`, which is
 left out on a machine with no Peer suffix. The cell is the route's gateway name with
 `https://`: the name to create on the gateway, and the one to send. With the machine
-label or the address missing it warns and names what is missing. It never says that
+label or the address missing it warns and names what is missing, and with the name
+[already taken](routing.md#proximoshare--share-a-route-with-colleagues) on this machine it says by which container. It never says that
 the gateway serves the name, which proximo cannot see.
 
 ### --json
@@ -585,10 +591,9 @@ configured a peer value ([constraint 9](sharing.md#constraints)).
 | `peer-intermediate` | The machine's intermediate is valid for at least 30 more days | — | no intermediate installed, or `machine` or `peer-suffix` unset | `proximo config csr` |
 | `peer-routes` | Every shared route is served on its peer names | `stack` | `machine` or `peer-suffix` unset | the `proximo config` command for the first missing value, else `docker inspect <container>` |
 | `peer-dns` | The proximo DNS server answers the Peer suffix | `stack` | `machine` or `peer-suffix` unset, `address` unset or not IPv4, or the machine cannot reach its own mesh address | `proximo up` |
-| `peer-relay` | Traefik answers TLS on the mesh address, through the peer relay | `stack` | `machine` or `peer-suffix` unset, `address` unset or not IPv4, or the machine cannot reach its own mesh address | `proximo up` |
+| `peer-relay` | Traefik answers TLS on the mesh address, through the peer relay | `stack` | `machine` unset, or both `peer-suffix` and `gateway-suffix`, `address` unset or not IPv4, or the machine cannot reach its own mesh address | `proximo up` |
 | `mesh` | This machine's peer names resolve through the system resolver | `peer-dns` | only by inheritance from `peer-dns` | the configured `mesh-remedy`, else `scutil --dns` (macOS) / `resolvectl status` (Linux) |
-
-| `gateway-names` | This machine opens its own gateway names itself | `stack`, `dns-server` | `gateway-suffix` unset | the `proximo config` command for the first missing value, else `proximo up` |
+| `gateway-names` | This machine opens its own gateway names itself | `stack`, `dns-server` | `gateway-suffix` unset | the `proximo config` command for the first missing value, else `proximo up`; when the resolver cannot be asked, the command `mesh` falls back to |
 
 - **`peer-intermediate`** Fails under 30 days and when expired, so `doctor` exits
   non-zero a month ahead. Without it, proximo would go on issuing valid leaves

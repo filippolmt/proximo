@@ -8,9 +8,10 @@ import (
 	"testing"
 
 	"github.com/filippolmt/proximo/internal/config"
+	"github.com/moby/moby/api/types/container"
 )
 
-var testGateway = PeerNames{Machine: "studio-01", Gateway: "web.example.com"}
+var testGateway = ShareNames{Machine: "studio-01", GatewaySuffix: "web.example.com"}
 
 func TestGatewayName(t *testing.T) {
 	for host, want := range map[string]string{
@@ -24,12 +25,12 @@ func TestGatewayName(t *testing.T) {
 			t.Errorf("GatewayName(%s) = %q, %v; want %q", host, got, ok, want)
 		}
 	}
-	for _, p := range []PeerNames{{}, testPeer, {Gateway: "web.example.com"}} {
+	for _, p := range []ShareNames{{}, testPeer, {GatewaySuffix: "web.example.com"}} {
 		if got, ok := p.GatewayName("api.test", "test"); ok {
 			t.Errorf("%+v derives %q", p, got)
 		}
 	}
-	if n, ok := testGateway.Name("api.test", "test"); ok {
+	if n, ok := testGateway.PeerName("api.test", "test"); ok {
 		t.Errorf("a peer name without a Peer suffix: %q", n)
 	}
 }
@@ -39,11 +40,11 @@ func TestSharingThroughAGateway(t *testing.T) {
 	cfg := config.Default()
 	cfg.Machine, cfg.GatewaySuffix = "studio-01", "web.example.com"
 	s := SharingOf(cfg, nil)
-	if !s.GatewayOnly() || s.Served() != testGateway || s.GatewayMissingNote() != "address is not configured" || s.PeerServices() != nil {
+	if !s.GatewayOnly() || s.Served() != testGateway || s.Gateway.MissingNote() != "address is not configured" || s.PeerServices() != nil {
 		t.Errorf("without an address: %+v, services %v", s, s.PeerServices())
 	}
 	cfg.Address = "100.89.88.2"
-	if s = SharingOf(cfg, nil); len(s.GatewayMissing) != 0 || !slices.Equal(s.PeerServices(), []string{PeerRelay.Role}) {
+	if s = SharingOf(cfg, nil); len(s.Gateway.Missing) != 0 || !slices.Equal(s.PeerServices(), []string{PeerRelay.Role}) {
 		t.Errorf("with an address: %+v, services %v", s, s.PeerServices())
 	}
 	// Peer names not signed for yet: the gateway ones are served all the same.
@@ -52,7 +53,7 @@ func TestSharingThroughAGateway(t *testing.T) {
 		t.Errorf("with a Peer suffix: %+v, services %v", s, s.PeerServices())
 	}
 	cfg.Machine = ""
-	if s = SharingOf(cfg, nil); s.Served() != (PeerNames{}) || !slices.Equal(s.GatewayMissing, []string{"machine"}) {
+	if s = SharingOf(cfg, nil); s.Served() != (ShareNames{}) || !slices.Equal(s.Gateway.Missing, []string{"machine"}) {
 		t.Errorf("without a machine label: %+v", s)
 	}
 }
@@ -63,11 +64,11 @@ func TestGatewayRoutes(t *testing.T) {
 	w := testWatcher(t)
 	w.caDir = t.TempDir()
 	cfg := config.Default()
-	cfg.Machine, cfg.GatewaySuffix = testGateway.Machine, testGateway.Gateway
+	cfg.Machine, cfg.GatewaySuffix = testGateway.Machine, testGateway.GatewaySuffix
 	if err := copyPeer(w.caDir, t.TempDir(), cfg); err != nil {
 		t.Fatal(err)
 	}
-	if got := loadPeerMaterial(w.caDir).Names(); got != testGateway {
+	if got := loadShareMaterial(w.caDir).Names(); got != testGateway {
 		t.Fatalf("the watcher reads %+v", got)
 	}
 	port := proximoPortLabel
@@ -96,7 +97,7 @@ func TestGatewayAloneRunsTheRelayAlone(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
 	t.Setenv("XDG_CONFIG_HOME", t.TempDir())
 	cfg := config.Default()
-	cfg.Machine, cfg.GatewaySuffix, cfg.Address = testGateway.Machine, testGateway.Gateway, "100.89.88.2"
+	cfg.Machine, cfg.GatewaySuffix, cfg.Address = testGateway.Machine, testGateway.GatewaySuffix, "100.89.88.2"
 	if err := cfg.Save(); err != nil {
 		t.Fatal(err)
 	}
@@ -107,5 +108,41 @@ func TestGatewayAloneRunsTheRelayAlone(t *testing.T) {
 	dir, _ := StackDir()
 	if env := string(mustRead(t, filepath.Join(dir, ".env"))); !strings.Contains(env, "\nPROXIMO_GATEWAY_TAIL=-studio-01.web.example.com\n") {
 		t.Errorf(".env does not name the gateway:\n%s", env)
+	}
+}
+
+// One gateway name leads to one app, whatever the paths; the routes that split a
+// host by path split its name too.
+func TestGatewayNameBelongsToOneApp(t *testing.T) {
+	shared := func(name, hosts, path string) container.Summary {
+		return app(name, proximoHostsLabel, hosts, proximoPortLabel, "80", proximoShareLabel, "true", proximoPathLabel, path)
+	}
+	startDaemon(t, testWatcher(t), nil, append(stackServices(),
+		shared("dash", "a-b.test", "/p"), shared("dot", "a.b.test", "/"),
+		shared("site", "site.test", "/"), shared("site-api", "site.test", "/api"),
+		withHealth(app("slow", proximoHostsLabel, "slow.test", proximoPortLabel, "80", proximoShareLabel, "true"), container.Starting),
+	)...)
+	routes, err := Routes(t.Context(), "test", testGateway)
+	if err != nil {
+		t.Fatal(err)
+	}
+	got := map[string]Route{}
+	for _, r := range routes {
+		got[r.Container] = r
+	}
+	if d := got["dash"]; d.Gateway != "a-b-studio-01.web.example.com" || d.GatewayNote != "" {
+		t.Errorf("the first claimant: %q, %q", d.Gateway, d.GatewayNote)
+	}
+	if d := got["dot"]; d.Gateway != "" || d.GatewayNote != "the gateway name a-b-studio-01.web.example.com already belongs to dash" {
+		t.Errorf("the other host: %q, %q", d.Gateway, d.GatewayNote)
+	}
+	for _, c := range []string{"site", "site-api"} {
+		if r := got[c]; r.Gateway != "site-studio-01.web.example.com" || r.GatewayNote != "" {
+			t.Errorf("%s: %q, %q", c, r.Gateway, r.GatewayNote)
+		}
+	}
+	// Not served yet, and already listed for the host resolver.
+	if s := got["slow"]; s.Kind() != RowFlagged || !slices.Contains(GatewayNames(routes), "slow-studio-01.web.example.com") {
+		t.Errorf("a starting container: %+v in %v", s, GatewayNames(routes))
 	}
 }

@@ -536,7 +536,7 @@ func newConfigSubnetCmd() *cobra.Command {
 				return fmt.Errorf("could not read whether the stack runs, so the subnet is not saved: %w", err)
 			}
 			if running {
-				if err := convergeStack(out, cfg.TLD, docker.ConvergeOpts{Subnet: subnet}); err != nil {
+				if err := converge(cmd.Context(), out, cfg, docker.ConvergeOpts{Subnet: subnet}); err != nil {
 					return err
 				}
 			}
@@ -606,7 +606,7 @@ func runConfigTLD(cmd *cobra.Command, raw string) error {
 		return err
 	}
 
-	if err := docker.Converge(out, newTLD, docker.ConvergeOpts{}); err != nil {
+	if err := converge(cmd.Context(), out, cfg, docker.ConvergeOpts{}); err != nil {
 		return err
 	}
 

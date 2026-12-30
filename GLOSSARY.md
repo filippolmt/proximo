@@ -135,7 +135,7 @@ _Avoid_: remote host, mesh host
 
 **Peer entrypoint**:
 The Traefik entrypoint a colleague's request arrives on. It serves the routes that
-are shared, on their peer names, and nothing else.
+are shared, on their peer names and gateway names, and nothing else.
 _Avoid_: mesh entrypoint
 
 **Gateway**:

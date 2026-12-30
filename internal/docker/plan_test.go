@@ -17,7 +17,7 @@ import (
 
 // planOf plans cs with every container exposing 8080/tcp, and fails the test if
 // the plan logs or inspects a container twice.
-func planOf(t *testing.T, peer PeerNames, cs ...container.Summary) routePlan {
+func planOf(t *testing.T, peer ShareNames, cs ...container.Summary) routePlan {
 	t.Helper()
 	var logs bytes.Buffer
 	log.SetOutput(&logs)
@@ -70,7 +70,7 @@ func TestPlanRoutes(t *testing.T) {
 	)
 	for name, tc := range map[string]struct {
 		cs                     []container.Summary
-		peer                   PeerNames
+		peer                   ShareNames
 		routes, rows           []string
 		traefikNet, inspectNet []string
 		warnings               []string // one substring each, in order
@@ -137,7 +137,7 @@ func TestPlanRoutes(t *testing.T) {
 		},
 		"shared": {
 			cs:         []container.Summary{app("web", hosts, "web.test, web.example.com", port, "80", proximoShareLabel, "true")},
-			peer:       PeerNames{Machine: "m", Suffix: "mesh.internal"},
+			peer:       ShareNames{Machine: "m", PeerSuffix: "mesh.internal"},
 			routes:     []string{dash, "web web.test,web.example.com,web.m.mesh.internal web"},
 			rows:       []string{dashRow, "served web web.example.com", "served web web.test"},
 			traefikNet: []string{"web-net"},
@@ -175,7 +175,7 @@ func TestPlanRoutes(t *testing.T) {
 // leaves the plan with its row flagged, and its host goes to the next claimant.
 // The plan it was derived from is untouched.
 func TestPlanWithhold(t *testing.T) {
-	p := planOf(t, PeerNames{}, append(stackServices(),
+	p := planOf(t, ShareNames{}, append(stackServices(),
 		app("a", proximoHostsLabel, "web.test", proximoAuthLabel, "alice:s3cret"),
 		app("b", proximoHostsLabel, "web.test"))...)
 	before, _, _ := planText(p)
@@ -353,7 +353,7 @@ func TestPlanReservedHost(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			p := planOf(t, PeerNames{}, append(stackServices(), tc.cs...)...)
+			p := planOf(t, ShareNames{}, append(stackServices(), tc.cs...)...)
 			routes, rows, warnings := planText(p)
 			if want := slices.Sorted(slices.Values(append(tc.routes, dash))); !slices.Equal(routes, want) {
 				t.Errorf("routes = %q, want %q", routes, want)
@@ -379,7 +379,7 @@ func TestPlanReservedHost(t *testing.T) {
 // then, so nothing is named.
 func TestPlanCollisionsWhileTheStackIsDown(t *testing.T) {
 	const hosts, port = proximoHostsLabel, proximoPortLabel
-	p := planOf(t, PeerNames{},
+	p := planOf(t, ShareNames{},
 		app("shop/api-1", hosts, "api.test", port, "80"),
 		app("work/api-1", hosts, "api.test, traefik.test", port, "80"))
 	got, err := NewInventory(p.rows).MarshalIndent()
@@ -440,7 +440,7 @@ func TestPlanDashboardOutranksDenyRouters(t *testing.T) {
 		{rule: "Host(`other.test`)", priority: "1000", want: 0},
 		{rule: "(Host(`other.test`) || Host(`more.test`)) && PathPrefix(`/`)", priority: "1000", want: 0},
 	} {
-		p := planOf(t, PeerNames{}, app("a", enableLabel, "true", proximoAuthLabel, "alice:$2y$hash",
+		p := planOf(t, ShareNames{}, app("a", enableLabel, "true", proximoAuthLabel, "alice:$2y$hash",
 			"traefik.http.routers.r.rule", tc.rule, "traefik.http.routers.r.priority", tc.priority))
 		denied := false
 		for _, rc := range p.routes {
@@ -498,7 +498,7 @@ func TestPlanReadsNativeLabelsAsTraefikDoes(t *testing.T) {
 		{[]string{enableLabel, "1"}, nil, ""},
 	} {
 		t.Run(strings.Join(tc.labels, " "), func(t *testing.T) {
-			p := planOf(t, PeerNames{}, append(stackServices(), app("n", tc.labels...), app("web", proximoHostsLabel, "x.test"))...)
+			p := planOf(t, ShareNames{}, append(stackServices(), app("n", tc.labels...), app("web", proximoHostsLabel, "x.test"))...)
 			want := []string{"served proximo-traefik-1 traefik.test", "served web x.test"}
 			if tc.served != nil {
 				want[1] = "collision web x.test"
@@ -534,7 +534,7 @@ func TestPlanBlocksEveryDoubtfulNativeRule(t *testing.T) {
 		{enableLabel, "true", rule, "!Host(`x.test`)"},
 		{enableLabel, "true"},
 	} {
-		p := planOf(t, PeerNames{}, app("n", append(labels, proximoAuthLabel, "alice:$2y$hash")...))
+		p := planOf(t, ShareNames{}, app("n", append(labels, proximoAuthLabel, "alice:$2y$hash")...))
 		if !slices.ContainsFunc(p.routes, func(rc routedContainer) bool { return rc.denied != nil }) {
 			t.Errorf("%q: not blocked", labels)
 		}
@@ -558,7 +558,7 @@ func TestPlanReportsNativeTCPRulesOnTheReservedHost(t *testing.T) {
 		{rule: "hostSNI(`traefik.test`)"},
 		{rule: "HostSNI(`db.test`)"},
 	} {
-		p := planOf(t, PeerNames{}, append(stackServices(), app("a", enableLabel, "1",
+		p := planOf(t, ShareNames{}, append(stackServices(), app("a", enableLabel, "1",
 			"traefik.TCP.Routers.r.Rule", tc.rule, "traefik.tcp.routers.r.ruleSyntax", tc.syntax))...)
 		if got := slices.ContainsFunc(p.rows, func(r Route) bool { return r.Collision }); got != tc.want {
 			t.Errorf("%s %s: Collision = %v, want %v", tc.rule, tc.syntax, got, tc.want)
@@ -638,7 +638,7 @@ func TestPlanRejectedNativeRule(t *testing.T) {
 		},
 	} {
 		t.Run(name, func(t *testing.T) {
-			p := planOf(t, PeerNames{}, append(stackServices(), tc.cs...)...)
+			p := planOf(t, ShareNames{}, append(stackServices(), tc.cs...)...)
 			routes, rows, warnings := planText(p)
 			if want := slices.Sorted(slices.Values(append(tc.routes, "dashboard traefik.test"))); !slices.Equal(routes, want) {
 				t.Errorf("routes = %q, want %q", routes, want)
@@ -663,7 +663,7 @@ func TestPlanRejectedNativeRule(t *testing.T) {
 // of one are one claim, wherever the hosts of a label go.
 func TestPlanHostsInAnyCase(t *testing.T) {
 	const hosts, port = proximoHostsLabel, proximoPortLabel
-	peer := PeerNames{Machine: "studio-01", Suffix: "mesh.internal"}
+	peer := ShareNames{Machine: "studio-01", PeerSuffix: "mesh.internal"}
 	for name, tc := range map[string]struct {
 		cs           []container.Summary
 		routes, rows []string

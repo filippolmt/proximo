@@ -529,7 +529,7 @@ func contestedHostWarning(ctx context.Context, host string) string {
 	if err != nil {
 		return ""
 	}
-	routes, err := docker.Routes(ctx, cfg.TLD, docker.PeerNames{})
+	routes, err := docker.Routes(ctx, cfg.TLD, docker.ShareNames{})
 	if err != nil {
 		return ""
 	}
@@ -714,7 +714,7 @@ func writeWhole(w io.Writer, heading []string, tr transcript.Transcript) {
 // markPeer marks every Exchange that arrived on one of this machine's peer
 // names. The Transcript carries no such marker, ever: proximo authors nothing
 // inside it.
-func markPeer(exchanges []inspect.Exchange, p docker.PeerNames) {
+func markPeer(exchanges []inspect.Exchange, p docker.ShareNames) {
 	for i := range exchanges {
 		exchanges[i].Peer = p.IsPeerName(exchanges[i].Host)
 	}
@@ -725,8 +725,8 @@ func markPeer(exchanges []inspect.Exchange, p docker.PeerNames) {
 // them: --service, which unions local and peer Exchanges because it selects by
 // backend. --host itself stays an exact match. When several services served
 // them, every candidate is named rather than one chosen.
-func peerExclusionNote(window []inspect.Exchange, q question, tld string, p docker.PeerNames, servicesOf func([]inspect.Exchange) []docker.Service) string {
-	peerHost, _ := p.Name(q.host, tld)
+func peerExclusionNote(window []inspect.Exchange, q question, tld string, p docker.ShareNames, servicesOf func([]inspect.Exchange) []docker.Service) string {
+	peerHost, _ := p.PeerName(q.host, tld)
 	gatewayHost, _ := p.GatewayName(q.host, tld)
 	var excluded []inspect.Exchange
 	var arrived []string

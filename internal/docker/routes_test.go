@@ -145,7 +145,7 @@ func TestServedRoutes(t *testing.T) {
 		}},
 		collisions: []hostCollision{{name: "work-api-1", host: "api.test", note: "api.test is served by shop-api-1"}},
 	}
-	routes := servedRoutes(resolved, "test", PeerNames{})
+	routes := servedRoutes(resolved, "test", ShareNames{})
 	if len(routes) != 2 {
 		t.Fatalf("routes = %+v, want one served row and one collision row", routes)
 	}
@@ -169,7 +169,7 @@ func TestServedRoutesCollisionRowCarriesWhatItKeeps(t *testing.T) {
 		}},
 		collisions: []hostCollision{{name: "work-api-1", host: "api.test", owner: "shop-api-1", note: "api.test is served by shop-api-1"}},
 	}
-	routes := servedRoutes(resolved, "test", PeerNames{})
+	routes := servedRoutes(resolved, "test", ShareNames{})
 	if len(routes) < 1 || routes[0].CollisionOwner != "shop-api-1" || routes[0].Qualified != "api.work.test" {
 		t.Fatalf("collision row = %+v, want owner shop-api-1 and qualified api.work.test", routes)
 	}
@@ -181,7 +181,7 @@ func TestServedRoutesCollisionRowCarriesWhatItKeeps(t *testing.T) {
 // which used to leave the name in no row at all.
 func TestServedRoutesListsNativeHostsOfProximoContainers(t *testing.T) {
 	both := routedContainer{name: "aaa", hosts: []string{"x.test"}, natives: []string{"x.test"}, proximo: true}
-	rows := servedRoutes(resolveRoutes([]routedContainer{both}), "test", PeerNames{})
+	rows := servedRoutes(resolveRoutes([]routedContainer{both}), "test", ShareNames{})
 	var served bool
 	for _, r := range rows {
 		if r.Container == "aaa" && r.Host == "x.test" && r.Note == "" && r.URL == "https://x.test" {
@@ -194,7 +194,7 @@ func TestServedRoutesListsNativeHostsOfProximoContainers(t *testing.T) {
 
 	// A native-only container is already a row of its own: never listed twice.
 	nat := routedContainer{name: "zzz", hosts: []string{"y.test"}, natives: []string{"y.test"}}
-	rows = servedRoutes(resolveRoutes([]routedContainer{nat}), "test", PeerNames{})
+	rows = servedRoutes(resolveRoutes([]routedContainer{nat}), "test", ShareNames{})
 	if len(rows) != 1 {
 		t.Fatalf("rows = %+v, want the native container once", rows)
 	}
@@ -207,7 +207,7 @@ func TestServedRoutesDropsWithdrawnQualified(t *testing.T) {
 		name: "shop-api-1", hosts: []string{"api.test"}, port: 80, proximo: true,
 		ns: "shop", qual: map[string]string{"api.test": "api.shop.test"},
 	}}}
-	routes := servedRoutes(resolved, "test", PeerNames{})
+	routes := servedRoutes(resolved, "test", ShareNames{})
 	if len(routes) != 1 || routes[0].Qualified != "" {
 		t.Fatalf("routes = %+v, want no qualified host advertised", routes)
 	}

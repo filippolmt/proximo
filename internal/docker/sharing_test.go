@@ -54,7 +54,7 @@ func TestSharingOf(t *testing.T) {
 				t.Errorf("SharingOf = %+v, peer services %v; want state %d, missing %v, peer services %v",
 					got, (len(got.PeerServices()) == 2), tc.state, tc.missing, tc.services)
 			}
-			want := PeerNames{}
+			want := ShareNames{}
 			if tc.state >= SharingNamesKnown {
 				want = testPeer
 			}

@@ -2,10 +2,11 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"io"
+	"maps"
 	"os"
-	"slices"
-	"strings"
 
 	"github.com/filippolmt/proximo/internal/config"
 	"github.com/filippolmt/proximo/internal/dns"
@@ -13,14 +14,34 @@ import (
 	"github.com/filippolmt/proximo/internal/platform"
 )
 
+// converge is docker.Converge plus the one thing it cannot do from the stack:
+// have the host resolve this machine's gateway names. Every command that
+// converges goes through it, so none leaves them behind.
+func converge(ctx context.Context, out io.Writer, cfg config.Config, opts docker.ConvergeOpts) error {
+	if err := convergeStack(out, cfg.TLD, opts); err != nil {
+		return err
+	}
+	syncGatewayNames(ctx, cfg)
+	return nil
+}
+
 // syncGatewayNames points the gateway names of this machine's shared routes at
 // proximo in the host resolver: a gateway refuses to carry a machine's request
 // back to itself (docs/adr/0015). It asks for a password only when the set
 // changes, and a failure never fails the command that serves the TLD.
 func syncGatewayNames(ctx context.Context, cfg config.Config) {
 	if err := updateGatewayNames(ctx, cfg); err != nil {
-		fmt.Fprintf(os.Stderr, "%sthis machine may not open its own gateway names: %v\n    Remedy: proximo up\n", warnPrefix, err)
+		fmt.Fprintf(os.Stderr, "%sthis machine may not open its own gateway names: %v\n    Remedy: %s\n", warnPrefix, err, gatewayRemedy(err))
 	}
+}
+
+// gatewayRemedy is never the bare command that just failed: it settles, or
+// shows, what stopped it.
+func gatewayRemedy(err error) string {
+	if errors.Is(err, dns.ErrNoSystemdResolved) {
+		return "systemctl status systemd-resolved"
+	}
+	return "sudo -v && proximo up"
 }
 
 func updateGatewayNames(ctx context.Context, cfg config.Config) error {
@@ -29,19 +50,20 @@ func updateGatewayNames(ctx context.Context, cfg config.Config) error {
 		return err
 	}
 	names := docker.ReadSharing(cfg).Served()
-	if names.Gateway == "" && len(installed) == 0 {
-		return nil
-	}
-	var served []string
-	if names.Gateway != "" {
+	var (
+		tail   string
+		served []string
+	)
+	if names.GatewaySuffix != "" {
+		tail = config.GatewayTail(names.Machine, names.GatewaySuffix)
 		routes, err := gatewayRoutes(ctx, cfg.TLD, names)
 		if err != nil {
 			return err
 		}
 		served = docker.GatewayNames(routes)
 	}
-	want := wantedGatewayNames(installed, served, names)
-	if slices.Equal(want, installed) {
+	want := wantedGatewayNames(installed, served, tail)
+	if maps.Equal(want, installed) {
 		return nil
 	}
 	platform.SudoPrime("resolve this machine's gateway names locally")
@@ -51,16 +73,21 @@ func updateGatewayNames(ctx context.Context, cfg config.Config) error {
 // gatewayRoutes is swapped in tests.
 var gatewayRoutes = docker.Routes
 
-// wantedGatewayNames is served plus every installed name that is still this
-// machine's: a container that is stopped or starting keeps its name, so a
-// restart never asks for the password again.
-func wantedGatewayNames(installed, served []string, names docker.PeerNames) []string {
-	want := slices.Clone(served)
-	for _, n := range installed {
-		if names.Gateway != "" && strings.HasSuffix(n, config.GatewayTail(names.Machine, names.Gateway)) && !slices.Contains(want, n) {
-			want = append(want, n)
+// wantedGatewayNames is served plus every installed name derived with the same
+// tail, "" without a gateway: a stopped container keeps its name, so a restart
+// never asks for the password again.
+func wantedGatewayNames(installed map[string]string, served []string, tail string) map[string]string {
+	want := map[string]string{}
+	if tail == "" {
+		return want
+	}
+	for n, t := range installed {
+		if t == tail {
+			want[n] = tail
 		}
 	}
-	slices.Sort(want)
+	for _, n := range served {
+		want[n] = tail
+	}
 	return want
 }

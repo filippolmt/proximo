@@ -35,7 +35,7 @@ type routePlan struct {
 	containers []container.Summary
 	candidates []candidate
 	tld        string
-	peer       PeerNames
+	peer       ShareNames
 }
 
 // planWarning is one line for the Watcher's log. once marks a standing condition,
@@ -57,7 +57,7 @@ type candidate struct {
 
 // planRoutes decides the routes of the running containers cs. peer is the zero
 // value on a machine that serves no peer names.
-func planRoutes(ctx context.Context, inspect inspector, cs []container.Summary, tld string, peer PeerNames) routePlan {
+func planRoutes(ctx context.Context, inspect inspector, cs []container.Summary, tld string, peer ShareNames) routePlan {
 	p := routePlan{containers: cs, tld: tld, peer: peer, traefikNets: map[string]bool{}, inspectorNets: map[string]bool{}}
 	for _, c := range cs {
 		if !isRouted(c) {
@@ -121,7 +121,7 @@ func (p *routePlan) settle() {
 			}
 			claims = append(claims, c.rc.withheldClaims(p.tld))
 		}
-		rows = append(rows, c.withheldRows(p.tld)...)
+		rows = append(rows, c.withheldRows(p.tld, p.peer)...)
 	}
 	for _, c := range p.candidates {
 		for _, r := range c.info.rejectedRules {
@@ -138,7 +138,7 @@ func (p *routePlan) settle() {
 	for i := range res.kept {
 		p.sharePeer(&res.kept[i])
 	}
-	p.settleGateway(res.kept)
+	p.shareGateway(res.kept)
 	p.warnResolution(res)
 	p.routes = append(res.kept, nativeCerts(res.proximoNatives)...)
 
@@ -155,7 +155,7 @@ func (p *routePlan) settle() {
 // saying why. A container that asked for no proximo route has none, and one
 // whose proximo.path is invalid only on the dashboard's host, beside its
 // Collision there.
-func (c candidate) withheldRows(tld string) []Route {
+func (c candidate) withheldRows(tld string, peer ShareNames) []Route {
 	hosts, note := c.rc.bareHosts(), c.withheld
 	if !c.ok && note == "" {
 		if c.info.invalidPath == "" || c.gated != "" {
@@ -169,6 +169,10 @@ func (c candidate) withheldRows(tld string) []Route {
 		r := Route{Container: c.rc.name, Host: host, Note: note}
 		if c.gated != "" {
 			r.Note, r.Path = c.gated, c.rc.path
+			// Known before it is served, so that the host can resolve it by then.
+			if c.rc.share {
+				r.Gateway, _ = peer.GatewayName(host, tld)
+			}
 		} else if slices.ContainsFunc(c.rc.natives, func(n string) bool { return hostKey(n) == hostKey(host) }) {
 			r.Note += "; Traefik still serves it through this container's own traefik.* rule"
 		}
@@ -183,16 +187,7 @@ func (p *routePlan) sharePeer(rc *routedContainer) {
 	if !rc.share || rc.isTCP() || rc.internal {
 		return
 	}
-	// From the Bare hosts alone: the Namespace is already lost once the dots are
-	// dashes, so a qualified name would promise a stability it does not have.
-	for _, h := range rc.bareHosts() {
-		if n, ok := p.peer.GatewayName(h, p.tld); ok {
-			rc.gateway = append(rc.gateway, n)
-		} else if p.peer.Gateway != "" && strings.HasSuffix(h, "."+p.tld) {
-			p.warn(false, "container %s: the gateway name of %s would exceed 253 octets or a 63-octet label; not served on it", rc.name, h)
-		}
-	}
-	if !p.peer.Configured() {
+	if !p.peer.HasPeerNames() {
 		return
 	}
 	var outside, tooLong []string
@@ -205,29 +200,64 @@ func (p *routePlan) sharePeer(rc *routedContainer) {
 	}
 }
 
-// settleGateway keeps each gateway name on one route per path. Two hosts can
-// derive the same one (a.b.test and a-b.test), and a container can declare it
-// outright: a declared host wins, then the first route in order.
-func (p *routePlan) settleGateway(kept []routedContainer) {
-	owner := map[string]string{}
-	key := func(rc routedContainer, h string) string { return hostKey(h) + rc.path }
+// shareGateway gives the shared routes their gateway names, and keeps each name
+// on one app. Two hosts can derive the same one (a.b.test and a-b.test), and a
+// container can declare it outright: a declared host wins, then the first route
+// in order. The routes that split one host by path split its name too.
+func (p *routePlan) shareGateway(kept []routedContainer) {
+	if p.peer.GatewaySuffix == "" {
+		return
+	}
+	// hosts are the ones whose requests belong with the name.
+	type owner struct {
+		container string
+		hosts     []string
+	}
+	owners := map[string]owner{}
+	own := func(name, container string, hosts ...string) {
+		o := owners[name]
+		if o.container == "" {
+			o.container = container
+		}
+		o.hosts = append(o.hosts, hosts...)
+		owners[name] = o
+	}
 	for _, rc := range kept {
 		for _, h := range rc.hosts {
-			owner[key(rc, h)] = rc.name
+			own(hostKey(h), rc.name, rc.hosts...)
 		}
 	}
 	for i := range kept {
 		rc := &kept[i]
-		var won []string
-		for _, n := range rc.gateway {
-			if o, taken := owner[key(*rc, n)]; taken && (o != rc.name || slices.Contains(won, n)) {
-				p.warn(false, "container %s: the gateway name %s already belongs to %s; not served on it", rc.name, n, o)
+		if !rc.share || rc.isTCP() || rc.internal {
+			continue
+		}
+		refuse := func(host, note string) {
+			if rc.gatewayNotes == nil {
+				rc.gatewayNotes = map[string]string{}
+			}
+			rc.gatewayNotes[host] = note
+			p.warn(false, "container %s: %s; not served on it", rc.name, note)
+		}
+		// From the Bare hosts alone: the Namespace is already lost once the dots are
+		// dashes, so a qualified name would promise a stability it does not have.
+		for _, h := range rc.bareHosts() {
+			if !strings.HasSuffix(h, "."+p.tld) {
 				continue
 			}
-			owner[key(*rc, n)] = rc.name
-			won = append(won, n)
+			n, ok := p.peer.GatewayName(h, p.tld)
+			if !ok {
+				refuse(h, fmt.Sprintf("the gateway name of %s would exceed 253 octets or a 63-octet label", h))
+				continue
+			}
+			o, taken := owners[n]
+			if taken && o.container != rc.name && !slices.ContainsFunc(o.hosts, func(x string) bool { return hostKey(x) == hostKey(h) }) {
+				refuse(h, fmt.Sprintf("the gateway name %s already belongs to %s", n, o.container))
+				continue
+			}
+			own(n, rc.name, h)
+			rc.gateway = union(rc.gateway, []string{n})
 		}
-		rc.gateway = won
 	}
 }
 

@@ -371,7 +371,8 @@ is on asks it, so a partly configured machine gets one answer. The states are or
 | Resolvable | a usable (IPv4) address | `proximo status`, to warn when it is not reached |
 
 The state also lists the missing values. The peer DNS service and the peer relay
-cut across it: they need the names and a usable address, and no certificate.
+cut across it: they need the names and a usable address, and no certificate. For the
+relay, a [gateway name](#gateway-names) is enough.
 
 A [gateway](#gateway-names) is not a state: its names need a machine label and a
 Gateway suffix, and nothing of the above.
@@ -389,10 +390,12 @@ service, and its `peer.json` carries the names alone.
 On this machine the names resolve to the loopback. The `dns` service is told how
 they end (`PROXIMO_GATEWAY_TAIL`) and answers them like the TLD; the CLI writes one
 host resolver entry per exact name (`internal/dns/gateway.go`), marked as
-proximo's, because the watcher runs in a container and cannot. Names are added by
-`up` and `install`. One whose container stopped is kept, so a restart asks for no
-password; all go when the machine label or the suffix changes, at the next `up`,
-and at `uninstall`.
+proximo's, because the watcher runs in a container and cannot. The names are
+synced after every converge. One whose container is starting is included, and one
+whose container stopped is kept, so a restart asks for no password; all go when the
+machine label or the suffix changes, at the next `up`, and at `uninstall`. Each entry
+records the `-<machine>.<gateway-suffix>` it was derived with, because the text of a
+name cannot tell: one of `studio-01` also ends like one of a machine called `01`.
 
 ### The peer DNS service
 
@@ -456,8 +459,9 @@ and copies each connection, byte for byte, to Traefik's **peer entrypoint**,
 - **No PROXY protocol.** Nothing in proximo reads the client address. Traefik's
   access log records the relay's address for a shared request, which on Docker
   Desktop was already a rewritten one.
-- **The peer DNS service's lifecycle, exactly.** Same profile, present under the
-  same three values, started after the core converge, restarted by the watcher
+- **The peer DNS service's lifecycle.** Same profile, present under the
+  same three values — or, for [gateway names](#gateway-names), with a Gateway suffix
+  in place of the Peer suffix — started after the core converge, restarted by the watcher
   on the same tick, never a core service. A publish on an address no interface
   holds leaves it `created` without touching Traefik, which is why `<address>:443`
   is not one of Traefik's own publishes.
@@ -469,6 +473,7 @@ and copies each connection, byte for byte, to Traefik's **peer entrypoint**,
 
 For a shared HTTP route the watcher writes a **second router** on the
 [peer entrypoint](#the-peer-relay), the only kind of router there. Its rule is the alternation of the route's peer names
+and [gateway names](#gateway-names)
 (with the route's path prefix, when it has one); it points at the **same
 service** as the local router — the Inspection hop's, when the route is
 inspected — and carries the **same middleware chain**. `Host` is never rewritten.

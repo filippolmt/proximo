@@ -115,7 +115,7 @@ func (d *dynamicDir) readCA() {
 // published: a route none of whose passwords could be hashed is withheld from it,
 // so its rows and warnings are the ones to report. A failed write is logged and
 // tried again at the next publish.
-func (d *dynamicDir) publish(plan routePlan, peer *peerMaterial) routePlan {
+func (d *dynamicDir) publish(plan routePlan, peer *shareMaterial) routePlan {
 	plan = d.hashPasswords(plan)
 	d.syncRoutes(plan.routes)
 	d.readCA()
@@ -224,7 +224,7 @@ func (d *dynamicDir) syncRoutes(routed []routedContainer) {
 // dynamic TLS file listing those that load, and removes the leaves of containers
 // no longer routed. Without a default certificate, the first (sorted) local leaf
 // that loads backs the default store, keeping a trusted issuer.
-func (d *dynamicDir) syncCerts(routed []routedContainer, peer *peerMaterial) {
+func (d *dynamicDir) syncCerts(routed []routedContainer, peer *shareMaterial) {
 	if d.ca.cert == nil {
 		// With no CA and nothing issued earlier there is nothing to serve. Leaves
 		// from an earlier run stay in service, and are still cleaned up.

@@ -26,8 +26,9 @@ import (
 //
 // The peer relay is its sibling, for the same reason: Traefik listens on the
 // loopback only, and the relay is what publishes :443 on the mesh address
-// (docs/adr/0014-the-stack-listens-on-the-loopback.md). Both appear, start and
-// go together; each is restarted on its own.
+// (docs/adr/0014-the-stack-listens-on-the-loopback.md). They start
+// together and are restarted one by one; on a machine that shares only through a
+// gateway the relay runs alone (docs/adr/0015).
 const (
 	peerProfile = "peer"
 

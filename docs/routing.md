@@ -450,8 +450,9 @@ On a machine with a [gateway](sharing.md#sharing-through-a-gateway) configured t
 route also gains a **gateway name**, `<name>-<machine>.<gateway-suffix>`: the
 declared host without its TLD, its dots turned into dashes. It is derived from
 the Bare host only, so a container that loses that host has none. Two hosts that
-derive the same one (`a.b.test` and `a-b.test`) are settled with a watcher warning:
-one keeps it.
+derive the same one (`a.b.test` and `a-b.test`) are settled whatever their paths: one
+keeps it, and the other is reported by the watcher and in the `GATEWAY` column of
+`proximo status`.
 
 Everything else about the route travels with it unchanged. The peer names go to
 the **same service** through the **same middleware chain** — `proximo.auth`,

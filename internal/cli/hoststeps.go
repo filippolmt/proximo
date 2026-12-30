@@ -22,7 +22,7 @@ var defaultRunner platform.Runner = platform.ExecRunner{}
 type hostStep struct {
 	applyMsg  string
 	revertMsg string
-	apply     func() error
+	apply     func() error // nil: not applied here, only reverted
 	revert    func() error
 	// inPlace reports that the host already had what apply sets up, so a failed
 	// install leaves it: undoing it would break a working host. nil means never.
@@ -31,7 +31,9 @@ type hostStep struct {
 
 // hostSteps is the single source of truth for the host mutations install
 // applies and uninstall reverses, in install order: CA, resolver, system trust,
-// NSS trust, and the team root when one is configured or was trusted. install
+// NSS trust, and the team root when one is configured or was trusted. The one
+// mutation made elsewhere, by converge once the routes are known, is the gateway
+// names: their step has no apply, and uninstall reverts it here. install
 // applies the list forward; uninstall reverts it in reverse, so a mutation can
 // never be applied without a matching reversal. Privileged exec is routed
 // through r so the sequence is testable with a fake Runner. The team root step
@@ -77,14 +79,11 @@ func hostSteps(r platform.Runner, cfg *config.Config) []hostStep {
 			revert:    func() error { return tls.RemoveNSSTrust(r) },
 		},
 	}
-	// Written by up, which knows the names; taken back here. None on a machine
-	// that never had a gateway.
+	// None on a machine that never had a gateway.
 	if names, err := dns.GatewayNames(); err == nil && len(names) > 0 {
 		steps = append(steps, hostStep{
 			revertMsg: "==> Removing the host resolver for the gateway names",
-			apply:     func() error { return nil },
 			revert:    func() error { return dns.SyncGateway(r, nil) },
-			inPlace:   func() bool { return true },
 		})
 	}
 	if cfg.TeamRoot == "" && cfg.TeamRootTrusted == "" {
@@ -127,9 +126,12 @@ func applySteps(out io.Writer, steps []hostStep) error {
 	// Asked before anything is applied: a step may create what a later one asks for.
 	keep := make([]bool, len(steps))
 	for i, s := range steps {
-		keep[i] = s.inPlace != nil && s.inPlace()
+		keep[i] = s.apply == nil || s.inPlace != nil && s.inPlace()
 	}
 	for i, s := range steps {
+		if s.apply == nil {
+			continue
+		}
 		if s.applyMsg != "" {
 			fmt.Fprintln(out, s.applyMsg)
 		}

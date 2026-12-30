@@ -883,6 +883,8 @@ which a gateway can refuse, for example with `421`. Colleagues are not affected.
 - **A value is missing**: the Remedy is the command that sets it.
 - **The name resolves elsewhere**: the container was shared after the last
   `proximo up`, or the password was not given. Run `proximo up` in a terminal.
+- **`proximo up` warns that it could not**: the warning says why, and its Remedy is the
+  command that settles it. On Linux only systemd-resolved is supported.
 - **It still does**: `scutil --dns` on macOS, or `resolvectl status` on Linux, lists
   the resolvers. proximo's is the one whose domain is the whole name.
 - **The Check passes and the browser still gets the gateway**: the browser uses a

@@ -37,7 +37,10 @@ the route's peer names, on the
 - **No trusted chain, no peer router.** The router is emitted only when the
   machine label, the Peer suffix, the team root and the intermediate are all
   configured. A peer name served under an untrusted chain warns exactly as an
-  interception does.
+  interception does. (Since
+  [ADR 0015](0015-a-shared-route-answers-on-a-gateway-name.md) the router also
+  carries gateway names, which need none of these: the gateway presents the trusted
+  chain.)
 - **proximo stays unaware that a mesh exists.** Traefik already publishes `:443`
   on every interface, the mesh client runs on the host, and Docker Desktop's
   forwarder serves the mesh interface. proximo calls no mesh API and names no

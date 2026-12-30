@@ -577,7 +577,7 @@ func TestPreflightIsTheSubsetThatNeedsNoInstall(t *testing.T) {
 			t.Error("install is gated on Traefik answering")
 		}
 	}
-	// `up` changes no host configuration, so it must not be gated on whether
+	// `up` writes no trust store, so it must not be gated on whether
 	// browser trust could be installed.
 	for _, c := range Preflight(healthyEnv()) {
 		if c.ID == IDCertutil {

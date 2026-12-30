@@ -4,6 +4,7 @@ import (
 	"errors"
 	"fmt"
 	"io/fs"
+	"maps"
 	"os"
 	"path/filepath"
 	"slices"
@@ -28,19 +29,34 @@ var (
 // resolvedDropInPath starts with proximo-.
 func gatewayDropIn() string { return filepath.Join(resolvedDropInDir, "proximo.gateway.conf") }
 
-func gatewayFileDarwin() string {
-	return fmt.Sprintf("%s\nnameserver 127.0.0.1\nport %d\n", gatewayDropInMarker, config.DNSPort)
+// The marker line carries the tail the names were derived with. Their own text
+// cannot tell: a name of studio-01 also ends like one of a machine called 01.
+func gatewayMarkerLine(tail string) string { return gatewayDropInMarker + " ending in " + tail }
+
+func gatewayTailOf(data string) (tail string, ours bool) {
+	line, _, _ := strings.Cut(data, "\n")
+	rest, ours := strings.CutPrefix(line, gatewayDropInMarker)
+	return strings.TrimPrefix(rest, " ending in "), ours
 }
 
-func gatewayFileLinux(names []string) string {
+func gatewayFileDarwin(tail string) string {
+	return fmt.Sprintf("%s\nnameserver 127.0.0.1\nport %d\n", gatewayMarkerLine(tail), config.DNSPort)
+}
+
+func gatewayFileLinux(names map[string]string) string {
+	var tail string
+	for _, tail = range names { // one machine, one tail
+		break
+	}
 	return fmt.Sprintf("%s\n[Resolve]\nDNS=127.0.0.1:%d\nDomains=~%s\n",
-		gatewayDropInMarker, config.DNSPort, strings.Join(names, " ~"))
+		gatewayMarkerLine(tail), config.DNSPort, strings.Join(slices.Sorted(maps.Keys(names)), " ~"))
 }
 
-// GatewayNames lists the names the host resolver sends to proximo because
-// SyncGateway configured them, sorted.
-func GatewayNames() ([]string, error) {
-	var names []string
+// GatewayNames is the names the host resolver sends to proximo because
+// SyncGateway configured them, each with the tail (config.GatewayTail) it was
+// derived with.
+func GatewayNames() (map[string]string, error) {
+	var names map[string]string
 	err := platform.Dispatch(
 		func() (err error) { names, err = gatewayNamesDarwin(); return err },
 		func() (err error) { names, err = gatewayNamesLinux(); return err },
@@ -48,23 +64,26 @@ func GatewayNames() ([]string, error) {
 	return names, err
 }
 
-func gatewayNamesDarwin() ([]string, error) {
+func gatewayNamesDarwin() (map[string]string, error) {
 	entries, err := os.ReadDir(resolverDirDarwin)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
-	var names []string
+	names := map[string]string{}
 	for _, e := range entries {
-		// Only a file written here: anyone may keep one of their own beside it.
 		data, err := os.ReadFile(filepath.Join(resolverDirDarwin, e.Name()))
-		if err == nil && string(data) == gatewayFileDarwin() {
-			names = append(names, e.Name())
+		if err != nil {
+			continue
+		}
+		// Only a file written here: anyone may keep one of their own beside it.
+		if tail, ours := gatewayTailOf(string(data)); ours {
+			names[e.Name()] = tail
 		}
 	}
 	return names, nil
 }
 
-func gatewayNamesLinux() ([]string, error) {
+func gatewayNamesLinux() (map[string]string, error) {
 	data, err := os.ReadFile(gatewayDropIn())
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -72,37 +91,42 @@ func gatewayNamesLinux() ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	names := map[string]string{}
+	tail, _ := gatewayTailOf(string(data))
 	for line := range strings.Lines(string(data)) {
 		if domains, ok := strings.CutPrefix(strings.TrimSpace(line), "Domains="); ok {
-			return slices.Sorted(strings.FieldsFuncSeq(domains, func(r rune) bool { return r == ' ' || r == '~' })), nil
+			for n := range strings.FieldsFuncSeq(domains, func(r rune) bool { return r == ' ' || r == '~' }) {
+				names[n] = tail
+			}
 		}
 	}
-	return nil, nil
+	return names, nil
 }
 
-// SyncGateway makes names the whole set the host resolver sends to proximo.
-func SyncGateway(r platform.Runner, names []string) error {
+// SyncGateway makes names, in the form GatewayNames returns them, the whole set
+// the host resolver sends to proximo.
+func SyncGateway(r platform.Runner, names map[string]string) error {
 	return platform.Dispatch(
 		func() error { return syncGatewayDarwin(r, names) },
 		func() error { return syncGatewayLinux(r, names) },
 	)
 }
 
-func syncGatewayDarwin(r platform.Runner, names []string) error {
+func syncGatewayDarwin(r platform.Runner, names map[string]string) error {
 	installed, err := gatewayNamesDarwin()
 	if err != nil {
 		return err
 	}
-	for _, n := range installed {
-		if !slices.Contains(names, n) {
+	for _, n := range slices.Sorted(maps.Keys(installed)) {
+		if _, wanted := names[n]; !wanted {
 			if err := r.RemoveFilePrivileged(filepath.Join(resolverDirDarwin, n)); err != nil {
 				return err
 			}
 		}
 	}
-	for _, n := range names {
-		if !slices.Contains(installed, n) {
-			if err := r.WriteFilePrivileged(filepath.Join(resolverDirDarwin, n), []byte(gatewayFileDarwin()), 0o644); err != nil {
+	for _, n := range slices.Sorted(maps.Keys(names)) {
+		if tail, there := installed[n]; !there || tail != names[n] {
+			if err := r.WriteFilePrivileged(filepath.Join(resolverDirDarwin, n), []byte(gatewayFileDarwin(names[n])), 0o644); err != nil {
 				return err
 			}
 		}
@@ -110,24 +134,35 @@ func syncGatewayDarwin(r platform.Runner, names []string) error {
 	return nil
 }
 
-func syncGatewayLinux(r platform.Runner, names []string) error {
-	installed, err := gatewayNamesLinux()
-	if err != nil {
+func syncGatewayLinux(r platform.Runner, names map[string]string) error {
+	prior, err := os.ReadFile(gatewayDropIn())
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		return err
 	}
-	if len(names) == 0 && len(installed) == 0 {
+	if len(names) == 0 && prior == nil {
 		return nil
 	}
-	if len(names) == 0 {
-		err = r.RemoveFilePrivileged(gatewayDropIn())
-	} else {
+	var next []byte
+	if len(names) > 0 {
 		if err := requireSystemdResolved(); err != nil {
 			return err
 		}
-		err = r.WriteFilePrivileged(gatewayDropIn(), []byte(gatewayFileLinux(names)), 0o644)
+		next = []byte(gatewayFileLinux(names))
 	}
-	if err != nil {
+	// put writes the drop-in, or removes it when there is nothing to hold.
+	put := func(data []byte) error {
+		if data == nil {
+			return r.RemoveFilePrivileged(gatewayDropIn())
+		}
+		return r.WriteFilePrivileged(gatewayDropIn(), data, 0o644)
+	}
+	if err := put(next); err != nil {
 		return err
 	}
-	return reloadResolved(r)
+	if err := reloadResolved(r); err != nil {
+		// Put back, or the next sync would find the names in place and never
+		// reload the systemd-resolved that does not know them.
+		return errors.Join(err, put(prior))
+	}
+	return nil
 }

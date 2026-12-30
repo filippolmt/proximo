@@ -194,7 +194,7 @@ tls:
   ]
 }
 -- status --
-Backends=1 | Container=two | Host=a-b.test | Share=true | URL=https://a-b.test
+Backends=1 | Container=two | GatewayNote=the gateway name a-b-studio-01.web.example.com already belongs to one | Host=a-b.test | Share=true | URL=https://a-b.test
 Backends=1 | Container=one | Gateway=a-b-studio-01.web.example.com | Host=a.b.test | Share=true | URL=https://a.b.test
 Backends=1 | Container=shop-api-1 | Gateway=api-studio-01.web.example.com | Host=api.test | Qualified=api.shop.test | Share=true | URL=https://api.test
 Container=proximo-traefik-1 | Host=traefik.test | URL=https://traefik.test

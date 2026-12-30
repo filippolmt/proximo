@@ -24,7 +24,7 @@ listens. It needs no team root, no intermediate and no Peer suffix.
    subtree of its own, so a qualified form would promise a stability it lacks. A
    container that loses its Bare host has no gateway name. Two hosts that derive
    the same name are settled as proximo settles any contested host: one keeps it,
-   and the other is reported.
+   whatever their paths, and the other is reported.
 3. **`Host` is not rewritten**, on proximo's side or the gateway's
    ([ADR 0012](0012-a-peer-host-is-answered-without-rewriting-host.md)): the
    gateway passes the name that was requested, and Traefik routes on it.
@@ -39,6 +39,14 @@ listens. It needs no team root, no intermediate and no Peer suffix.
    suffix, and a colleague's name under that suffix is untouched.
 6. **proximo stays unaware of which gateway it is.** It is told a suffix, calls no
    API, and creates nothing on the gateway.
+
+It amends two earlier decisions. The router on the peer entrypoint no longer needs a
+Peer suffix, a team root and an intermediate when it carries gateway names alone
+([ADR 0012](0012-a-peer-host-is-answered-without-rewriting-host.md)): the chain a
+colleague's browser checks is the gateway's. And the peer relay no longer lives and
+fails with the peer DNS service
+([ADR 0014](0014-the-stack-listens-on-the-loopback.md)): without a Peer suffix it
+runs alone.
 
 ## Considered options
 
@@ -63,6 +71,10 @@ a page shared by peer name depends on no central service.
 - **`proximo up` can ask for a password**, when a gateway is configured and a
   shared route has a name this machine does not resolve yet. A failure there is a
   warning: `.test` is served all the same.
+- **Every command that converges the stack can too**, `update` included.
+- **Machine labels must not end like one another.** `api-studio` on `01` and `api` on
+  `studio-01` derive one name, and no machine sees the other. A separator no host can
+  hold does not exist on a single label.
 - **The gateway needs an entry for each page.** proximo creates none.
 - **The gateway reads the traffic, and is a single point of failure** for every
   page shared through it.

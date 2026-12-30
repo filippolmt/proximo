@@ -31,19 +31,25 @@ const (
 // starts here and asks its own question of it.
 type Sharing struct {
 	State SharingState
-	// Names is what peer names derive from: the zero value when not configured.
-	Names PeerNames
+	// Names is what the peer names and the gateway names derive from, each suffix
+	// empty when its names cannot be derived.
+	Names ShareNames
 	// Missing lists the values this machine lacks, as the words of the config
 	// subcommands, in the order `proximo status` names them. A value that cannot
 	// be used is missing: an Intermediate constrained to another machine label
 	// or Peer suffix, an address that is not IPv4.
 	Missing []string
-	// GatewayMissing lists what the gateway names lack, in the same words, and
-	// is nil on a machine with no Gateway suffix. They need no certificate of
-	// the team's, so they do not take part in State.
-	GatewayMissing []string
-	// Gateway is true when a Gateway suffix is configured.
-	Gateway bool
+	// Gateway is the same question for the gateway names. They need no
+	// certificate of the team's, so they do not take part in State.
+	Gateway GatewaySharing
+}
+
+// GatewaySharing is how far this machine is configured to share through a
+// gateway: Missing uses the words of Sharing.Missing, and is nil when no Gateway
+// suffix is configured.
+type GatewaySharing struct {
+	Configured bool
+	Missing    []string
 }
 
 // ReadSharing is SharingOf with the installed Intermediate; one that cannot be
@@ -77,14 +83,14 @@ func SharingOf(cfg config.Config, intermediate *x509.Certificate) Sharing {
 			s.Missing = append(s.Missing, v.name)
 		}
 	}
-	if s.Gateway = cfg.GatewaySuffix != ""; s.Gateway {
+	if s.Gateway.Configured = cfg.GatewaySuffix != ""; s.Gateway.Configured {
 		for _, v := range []string{"machine", "address"} {
 			if s.lacks(v) {
-				s.GatewayMissing = append(s.GatewayMissing, v)
+				s.Gateway.Missing = append(s.Gateway.Missing, v)
 			}
 		}
 		if cfg.Machine != "" {
-			s.Names = PeerNames{Machine: cfg.Machine, Gateway: cfg.GatewaySuffix}
+			s.Names = ShareNames{Machine: cfg.Machine, GatewaySuffix: cfg.GatewaySuffix}
 		}
 	}
 	switch {
@@ -97,7 +103,7 @@ func SharingOf(cfg config.Config, intermediate *x509.Certificate) Sharing {
 	default:
 		s.State = SharingResolvable
 	}
-	s.Names.Machine, s.Names.Suffix = cfg.Machine, cfg.PeerSuffix
+	s.Names.Machine, s.Names.PeerSuffix = cfg.Machine, cfg.PeerSuffix
 	return s
 }
 
@@ -105,18 +111,18 @@ func (s Sharing) lacks(value string) bool { return slices.Contains(s.Missing, va
 
 // GatewayOnly reports a machine that shares through a gateway and has no Peer
 // suffix: what its peer names would lack is not missing.
-func (s Sharing) GatewayOnly() bool { return s.Gateway && s.lacks("peer-suffix") }
+func (s Sharing) GatewayOnly() bool { return s.Gateway.Configured && s.lacks("peer-suffix") }
 
 // Served is the names the watcher serves shared routes on: peer names only once
 // there is an Intermediate to sign for them, gateway names as soon as they can
 // be derived. The zero value when there are none.
-func (s Sharing) Served() PeerNames {
+func (s Sharing) Served() ShareNames {
 	n := s.Names
 	if s.State < SharingServed {
-		n.Suffix = ""
+		n.PeerSuffix = ""
 	}
-	if n.Suffix == "" && n.Gateway == "" {
-		return PeerNames{}
+	if n.PeerSuffix == "" && n.GatewaySuffix == "" {
+		return ShareNames{}
 	}
 	return n
 }
@@ -131,7 +137,7 @@ func (s Sharing) PeerServices() []string {
 		return nil
 	case s.State >= SharingNamesKnown:
 		return []string{PeerDNS.Role, PeerRelay.Role}
-	case s.Names.Gateway != "":
+	case s.Names.GatewaySuffix != "":
 		return []string{PeerRelay.Role}
 	}
 	return nil
@@ -141,8 +147,8 @@ func (s Sharing) PeerServices() []string {
 // configured".
 func (s Sharing) MissingNote() string { return missingNote(s.Missing) }
 
-// GatewayMissingNote is MissingNote for what the gateway names lack.
-func (s Sharing) GatewayMissingNote() string { return missingNote(s.GatewayMissing) }
+// MissingNote is Sharing.MissingNote for what the gateway names lack.
+func (g GatewaySharing) MissingNote() string { return missingNote(g.Missing) }
 
 func missingNote(missing []string) string {
 	switch n := len(missing); n {

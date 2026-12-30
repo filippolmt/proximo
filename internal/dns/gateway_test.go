@@ -1,10 +1,11 @@
 package dns
 
 import (
+	"errors"
+	"maps"
 	"net"
 	"os"
 	"path/filepath"
-	"slices"
 	"testing"
 
 	"github.com/filippolmt/proximo/internal/platform"
@@ -15,6 +16,7 @@ import (
 type fileRunner struct {
 	platform.Runner
 	writes, sudo int
+	sudoErr      error
 }
 
 func (r *fileRunner) WriteFilePrivileged(p string, data []byte, mode os.FileMode) error {
@@ -22,7 +24,7 @@ func (r *fileRunner) WriteFilePrivileged(p string, data []byte, mode os.FileMode
 	return os.WriteFile(p, data, mode)
 }
 func (r *fileRunner) RemoveFilePrivileged(p string) error { r.writes++; return os.Remove(p) }
-func (r *fileRunner) Sudo(...string) error                { r.sudo++; return nil }
+func (r *fileRunner) Sudo(...string) error                { r.sudo++; return r.sudoErr }
 
 func TestSyncGatewayDarwin(t *testing.T) {
 	orig := resolverDirDarwin
@@ -35,21 +37,24 @@ func TestSyncGatewayDarwin(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
+	const m, n = "-m.example.com", "-n-m.example.com"
 	r := &fileRunner{}
 	for _, tc := range []struct {
-		names  []string
+		names  map[string]string
 		writes int
 	}{
-		{[]string{"a-m.example.com", "b-m.example.com"}, 2},
-		{[]string{"a-m.example.com", "b-m.example.com"}, 0},
-		{[]string{"b-m.example.com", "c-m.example.com"}, 2},
-		{nil, 2},
+		{map[string]string{"a-m.example.com": m, "b-m.example.com": m}, 2},
+		{map[string]string{"a-m.example.com": m, "b-m.example.com": m}, 0},
+		{map[string]string{"b-m.example.com": m, "c-n-m.example.com": m}, 2},
+		// The same name, derived by a machine with another label.
+		{map[string]string{"c-n-m.example.com": n}, 2},
+		{map[string]string{}, 1},
 	} {
 		r.writes = 0
 		if err := syncGatewayDarwin(r, tc.names); err != nil {
 			t.Fatal(err)
 		}
-		if got, _ := gatewayNamesDarwin(); !slices.Equal(got, tc.names) || r.writes != tc.writes {
+		if got, _ := gatewayNamesDarwin(); !maps.Equal(got, tc.names) || r.writes != tc.writes {
 			t.Errorf("names %v with %d writes, want %v with %d", got, r.writes, tc.names, tc.writes)
 		}
 	}
@@ -64,12 +69,20 @@ func TestSyncGatewayLinux(t *testing.T) {
 	orig := resolvedDropInDir
 	resolvedDropInDir = t.TempDir()
 	t.Cleanup(func() { resolvedDropInDir = orig })
-	names := []string{"a-m.example.com", "b-m.example.com"}
+	names := map[string]string{"a-m.example.com": "-m.example.com", "b-m.example.com": "-m.example.com"}
 	if err := os.WriteFile(gatewayDropIn(), []byte(gatewayFileLinux(names)), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if got, err := gatewayNamesLinux(); err != nil || !slices.Equal(got, names) {
+	if got, err := gatewayNamesLinux(); err != nil || !maps.Equal(got, names) {
 		t.Errorf("names = %v, %v", got, err)
+	}
+	// A systemd-resolved that did not restart still sends the names here: they
+	// stay listed, so the next sync tries again.
+	if err := syncGatewayLinux(&fileRunner{sudoErr: errors.New("boom")}, nil); err == nil {
+		t.Error("a failed restart is not reported")
+	}
+	if got, err := gatewayNamesLinux(); err != nil || !maps.Equal(got, names) {
+		t.Errorf("after a failed restart: names = %v, %v", got, err)
 	}
 	r := &fileRunner{}
 	if err := syncGatewayLinux(r, nil); err != nil || r.sudo != 1 {

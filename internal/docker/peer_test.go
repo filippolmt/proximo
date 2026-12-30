@@ -14,7 +14,7 @@ import (
 	"github.com/filippolmt/proximo/internal/tls"
 )
 
-var testPeer = PeerNames{Machine: "studio-01", Suffix: "mesh.internal"}
+var testPeer = ShareNames{Machine: "studio-01", PeerSuffix: "mesh.internal"}
 
 func sharedRoute(hosts []string, ns string) routedContainer {
 	rc := routedContainer{name: "api", safe: "api", hosts: hosts, proximo: true, share: true, ns: ns, port: 80}
@@ -180,7 +180,7 @@ func peerCA(t *testing.T) (caDir string, root *x509.Certificate) {
 	if err := copyPeer(caDir, certDir, cfg); err != nil {
 		t.Fatal(err)
 	}
-	if loadPeerMaterial(caDir) == nil {
+	if loadShareMaterial(caDir) == nil {
 		t.Fatal("no peer material loaded")
 	}
 	block, _ := pem.Decode(rootPEM)
@@ -210,7 +210,7 @@ func TestCopyPeerIsInertUnconfigured(t *testing.T) {
 	if entries, _ := os.ReadDir(caDir); len(entries) != 0 {
 		t.Errorf("peer files copied with team-root and intermediate missing: %v", entries)
 	}
-	if loadPeerMaterial(caDir) != nil {
+	if loadShareMaterial(caDir) != nil {
 		t.Error("peer material loaded from an empty directory")
 	}
 }
@@ -254,7 +254,7 @@ func TestServedRoutesCarryPeerNames(t *testing.T) {
 		t.Errorf("TCP row = %+v, want the ignored label flagged", r)
 	}
 	// Without peer names (a value missing), the label still shows.
-	rows = servedRoutes(res, "test", PeerNames{})
+	rows = servedRoutes(res, "test", ShareNames{})
 	for _, r := range rows {
 		if r.Container == "api" && (!r.Share || r.Peer != "") {
 			t.Errorf("unserved shared row = %+v", r)

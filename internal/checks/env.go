@@ -172,7 +172,7 @@ func DefaultEnv(tld string) (Env, error) {
 		Incidents:           docker.StackRecordsIncidents,
 		AgentSkill:          skill.Survey,
 		Routes: func(ctx context.Context) ([]docker.Route, error) {
-			return docker.Routes(ctx, tld, docker.PeerNames{Machine: peer.Machine, Gateway: peer.GatewaySuffix})
+			return docker.Routes(ctx, tld, docker.ShareNames{Machine: peer.Machine, GatewaySuffix: peer.GatewaySuffix})
 		},
 	}, nil
 }

@@ -271,11 +271,11 @@ func peerChecks(env Env) []Check {
 					return Skipped("the configuration could not be read: %v", env.ConfigErr)
 				}
 				sharing := sharingOf(env)
-				if !sharing.Gateway {
+				if !sharing.Gateway.Configured {
 					return Skipped("gateway-suffix is not configured")
 				}
-				if len(sharing.GatewayMissing) > 0 {
-					return Failed(docker.PeerValueCommand(sharing.GatewayMissing[0]), "%s", sharing.GatewayMissingNote())
+				if missing := sharing.Gateway.Missing; len(missing) > 0 {
+					return Failed(docker.PeerValueCommand(missing[0]), "%s", sharing.Gateway.MissingNote())
 				}
 				routes, err := env.Routes(ctx)
 				if err != nil {
@@ -285,7 +285,7 @@ func peerChecks(env Env) []Check {
 				for _, n := range names {
 					switch addr, err := env.SystemResolve(ctx, n); {
 					case err != nil:
-						return Failed("proximo up", "the system resolver could not be asked for %s: %v", n, err)
+						return Failed(env.ResolverRemedy, "the system resolver could not be asked for %s: %v", n, err)
 					case addr != "127.0.0.1":
 						return Failed("proximo up", "%s resolves to %q on this machine, not 127.0.0.1", n, addr)
 					}

@@ -147,7 +147,7 @@ func newStatusCmd() *cobra.Command {
 				anyMW = anyMW || len(r.Middlewares) > 0
 				anyPeer = anyPeer || r.Share || r.ShareTCP
 			}
-			anyGateway := anyPeer && sharing.Gateway
+			anyGateway := anyPeer && sharing.Gateway.Configured
 			anyPeer = anyPeer && !sharing.GatewayOnly()
 
 			w := tabwriter.NewWriter(out, 0, 0, 2, ' ', 0)
@@ -201,12 +201,10 @@ func newStatusCmd() *cobra.Command {
 // names that do not resolve says so — a fact, never a command. With the mesh
 // down the cell is unchanged: proximo cannot observe it.
 func peerCell(r docker.Route, sharing docker.Sharing) string {
-	switch {
-	case r.ShareTCP:
-		return warnPrefix + "proximo.share ignored on a TCP route"
-	case !r.Share:
-		return ""
-	case sharing.State < docker.SharingServed:
+	if !r.Share {
+		return unsharedCell(r)
+	}
+	if sharing.State < docker.SharingServed {
 		return fmt.Sprintf("%sproximo.share is set; not served on its peer names (%s)", warnPrefix, sharing.MissingNote())
 	}
 	var cell string
@@ -226,17 +224,25 @@ func peerCell(r docker.Route, sharing docker.Sharing) string {
 	return cell
 }
 
-// gatewayCell renders a route's GATEWAY cell: its gateway name, or which value
-// keeps the gateway from reaching it. Whether the gateway serves the name is not
+// unsharedCell is the PEER and the GATEWAY cell of a route that is not shared.
+func unsharedCell(r docker.Route) string {
+	if r.ShareTCP {
+		return warnPrefix + "proximo.share ignored on a TCP route"
+	}
+	return ""
+}
+
+// gatewayCell renders a route's GATEWAY cell: its gateway name, or what keeps
+// the route from having one or the gateway from reaching it. Whether the gateway serves the name is not
 // something proximo can observe.
 func gatewayCell(r docker.Route, sharing docker.Sharing) string {
 	switch {
-	case r.ShareTCP:
-		return warnPrefix + "proximo.share ignored on a TCP route"
 	case !r.Share:
-		return ""
-	case len(sharing.GatewayMissing) > 0:
-		return fmt.Sprintf("%sproximo.share is set; the gateway cannot reach it (%s)", warnPrefix, sharing.GatewayMissingNote())
+		return unsharedCell(r)
+	case len(sharing.Gateway.Missing) > 0:
+		return fmt.Sprintf("%sproximo.share is set; the gateway cannot reach it (%s)", warnPrefix, sharing.Gateway.MissingNote())
+	case r.GatewayNote != "":
+		return warnPrefix + r.GatewayNote
 	case r.Gateway == "":
 		return ""
 	}

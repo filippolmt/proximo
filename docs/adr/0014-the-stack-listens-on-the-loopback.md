@@ -33,7 +33,9 @@ TCP to Traefik over the Stack network.
    if-and-only-if (machine, Peer suffix and address configured), started after
    the core converge, restarted by the watcher on its 30-second tick — for the
    reason [ADR 0013](0013-proximo-answers-the-peer-subtree.md) gives: a publish
-   on an address no interface holds leaves the container `created`.
+   on an address no interface holds leaves the container `created`. (Since
+   [ADR 0015](0015-a-shared-route-answers-on-a-gateway-name.md) a machine with a
+   Gateway suffix and no Peer suffix runs the relay alone.)
 4. **Only `:443`.** The mesh admits TCP 443 and 5354 between peers, nothing else
    ([sharing.md — Constraints](../sharing.md#constraints)).
 5. **The relay reaches the peer routers and nothing else.** It copies to a
