@@ -39,6 +39,17 @@ with no certificate warning. A 502 or 503 at this point is a routing question,
 not a labelling one: [`routing.md`](routing.md). A 500 is the container's own,
 and it is already diagnosable — no label needed: [`transcript.md`](transcript.md).
 
+## What a flagged row means
+
+| `proximo status` shows | Do |
+| --- | --- |
+| `⚠ set proximo.port` | Add the label: the image exposes no port, or several |
+| `⚠ not served — proximo.auth has no usable credential (…)` | The route asked for authentication and has none, so it is withheld. Fix the entry named by position: a plaintext password is at most 72 bytes, and a blank label is often an unset Compose variable. Removing the label serves the route open: that is the developer's decision |
+| `⚠ the traefik.* rule for … is blocked` (the host answers 403) | A native rule on a container that carries `proximo.auth`, which cannot guard it: move the host to `proximo.hosts`. |
+| `⚠ … — Traefik rejects the rule: …` | A native rule with an invalid part, which serves none of its hosts: fix what the reason names |
+| `(one-off container)` | A `docker compose run`, never routed by design: `docker compose up` serves the route |
+| A Collision, `traefik.<tld>` included | [`routing.md`](routing.md), *A Collision* |
+
 ## Choosing among the optional labels
 
 - The container declares a Docker healthcheck and the developer wants it routed

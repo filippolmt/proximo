@@ -1,6 +1,6 @@
 ---
 name: proximo
-description: proximo makes local Docker containers reachable at https://<name>.test with trusted HTTPS and local DNS. Use when bringing up a project's containers, exposing a container through proximo.* labels or giving a service a local hostname, when calling or testing a containerized service (curl, wget, a test suite), when a .test host does not resolve, does not answer (ERR_CONNECTION_REFUSED) or returns 502/503, when a browser rejects a local certificate (ERR_CERT_AUTHORITY_INVALID, ERR_CERT_COMMON_NAME_INVALID), when a page loads and then breaks in the browser, when a request through a .test host fails and you need what the container itself wrote, when the developer says something is not progressing — a queue not draining, a worker or job that keeps dying — and no page is broken, when a container cannot reach a VPN or tunnelled address the host reaches, or when sharing a route with a colleague over the team's mesh (proximo.share) or a colleague reports a shared link that times out, lands on .test, loses its login, or fails at the certificate.
+description: proximo serves local Docker containers at https://<name>.test, with local DNS and trusted HTTPS. Use when bringing up a project's containers or giving one a hostname (proximo.* labels), when calling or testing a containerized service, when a .test host fails (ERR_CONNECTION_REFUSED, ERR_CERT_*, 502/503, a broken page or request), when a worker or queue stalls, when a container cannot reach a VPN address the host reaches, or when sharing a route with a colleague (proximo.share) or a shared link fails.
 metadata:
   short-description: Expose a container at https://<name>.test, and diagnose one that is broken
 ---
@@ -33,7 +33,7 @@ first: what it shows picks the branch.
 | --- | --- |
 | A last line saying the proximo stack is not running or degraded | Run `proximo doctor`. A Remedy of `proximo up` is yours to run; for any other, see the Remedy rule below. Then run `proximo status` again: until the line is gone the routes listed may not answer, so no other row applies |
 | A line `⚠ Listening on 0.0.0.0:…` (or `[::]`) | The stack predates the loopback-only Traefik: `proximo up` is yours to run, and it narrows it. A developer who wants a route reachable from another host has no setting for it; only a shared route is, on the mesh ([sharing](https://filippolmt.github.io/proximo/sharing.html)) |
-| No route for the container, or a route flagged with a warning | [`references/expose.md`](references/expose.md). `⚠ not served — proximo.auth has no usable credential (…)` is a route withheld because it asked for authentication and has none: fix the entry named by position (a plaintext password is at most 72 bytes; a blank label is often an unset Compose variable). `⚠ the traefik.* rule for … is blocked` (the host answers 403) is a native rule on a container that carries `proximo.auth`, which cannot guard it: move the host to `proximo.hosts`. Removing `proximo.auth` serves the route open, so ask the developer first. `⚠ … — Traefik rejects the rule: …` is a native rule with an invalid part, which serves none of its hosts: fix what the reason names. A row `no route — observed for Incidents (…)` is inventory, not a fault: add no label to it. `(one-off container)` is a `docker compose run`, never routed by design — the route is served by `docker compose up` |
+| No route for the container, or a route flagged with a warning | [`references/expose.md`](references/expose.md). A row `no route — observed for Incidents (…)` is inventory, not a fault: add no label to it. Removing `proximo.auth` serves the route open: ask the developer first |
 | Routes, but **every** host, `traefik.<tld>` included, closes the connection — `curl: (35)` on HTTPS, `curl: (52)` on HTTP | Run `proximo doctor` and read *Traefik answers TLS on the loopback*. A Remedy of `docker restart <container>` is yours to run; then ask the host again. The cause is unknown, so report the Detail, not a diagnosis. [troubleshooting](https://filippolmt.github.io/proximo/troubleshooting.html#every-host-closes-the-connection) |
 | A route, but the host does not answer, answers 502/503, or the browser distrusts the certificate | [`references/routing.md`](references/routing.md) |
 | A route, the host answers, and the page itself is wrong | [`references/inspection.md`](references/inspection.md) |
@@ -41,7 +41,7 @@ first: what it shows picks the branch.
 | A route, the host answers, but a request header the app expects never arrives — its name has `_` or `.` — or a path with `%00` gets 400 | Traefik drops such headers and rejects `%00` at the entrypoint; send the dashed name (`X-Api-Key`). [troubleshooting](https://filippolmt.github.io/proximo/troubleshooting.html#a-request-header-or-path-never-reaches-the-container) |
 | Nothing is visibly broken, and the developer says something is **not progressing** — a queue not draining, a job that never finishes, a worker that keeps dying | [`references/transcript.md`](references/transcript.md) — ask for **Incidents** |
 | Nothing about a route is wrong, and a call **from inside a container** to an address the host reaches — a host behind a VPN, a network over a tunnel — hangs until it times out | Run `proximo doctor` and read *The stack network is on the declared subnet*: the stack network can shadow that route. A Remedy of `proximo up` is yours to run. If the subnet it states overlaps the address, `proximo config subnet <cidr>` moves the stack: ask the developer for a free private range, since only they know which ones their VPN uses. Then [troubleshooting](https://filippolmt.github.io/proximo/troubleshooting.html#a-container-cannot-reach-an-address-your-host-can) |
-| A route carries `proximo.share`, or a **colleague** reports a shared link that times out, lands on a `.test` address, loses its login, or fails at the certificate | The `PEER` column says whether the route is served on its peer names, and warns when it is served on names that do not resolve (`address` missing). A `GATEWAY` column means the team shares through a gateway: its cell is the name to send, which on this machine resolves to `127.0.0.1`, so opening it here proves nothing about the colleague, and `proximo up` asks for a password when such a name is new (without a terminal it warns: hand the command to the developer). Then [sharing](https://filippolmt.github.io/proximo/sharing.html) and the matching section of [troubleshooting](https://filippolmt.github.io/proximo/troubleshooting.html#a-shared-link-does-not-resolve-or-times-out). `proximo doctor` checks this machine's side (`peer-intermediate`, `peer-routes`, `peer-dns`, `peer-relay`, `mesh`, `gateway-names`); `peer-routes` fails on a shared route that is not served, with the `proximo config` command for the first missing value, but is Skipped with no Remedy while the machine label or the Peer suffix is missing: the cell names what is missing, and the values are the developer's to choose (`proximo config machine <label>`, `proximo config peer-suffix <suffix>`). `peer-dns` or `peer-relay` Skipped because this machine cannot reach its own mesh address is neither a pass nor a fault: the Detail carries the command that settles it, to be run from another machine on the mesh, so hand it to the developer; nothing here can see the colleague's |
+| A route carries `proximo.share`, or a **colleague** reports a shared link that times out, lands on a `.test` address, loses its login, or fails at the certificate | [`references/sharing.md`](references/sharing.md) |
 
 When the developer's account does not settle which row it is, ask the host
 itself and let the status code decide:
@@ -74,22 +74,10 @@ before recreating, and reproduce the problem after; `proximo errors` says when t
 hop came up in the last ten minutes.
 
 **No Incident does not mean no problem.** `proximo errors` reports what the
-*runtime* declared about a container — an exit, a restart, an OOM kill — and
-never what a container wrote. A worker that is alive and blocked on a slow query
-declares nothing, so an empty listing means *proximo saw nothing happen*, never
-*nothing is wrong*. Under `--service` the listing always ends with the
-**readings** — one per running container of the service, a one-off excepted (running since when, healthcheck,
-restarts, when its output last moved) — and deliberately draws no conclusion:
-identical readings come from a consumer with nothing to do and one that is stuck.
-A scaled service gives you one reading per replica; do not generalise one
-replica's reading to the service. Report the readings as readings, and read the
-output for the window before concluding anything:
-`proximo errors transcript --service <service> --since 30m`. To make a stuck
-worker visible next time, propose a healthcheck that fails when it stops
-advancing — Docker then says *unhealthy*, and a healthcheck that was passing and
-stopped is an Incident. It has to pass once first — a check that never passed
-declares nothing when it fails — so propose a `start_period` with it, which keeps
-a slow first job from being reported unhealthy on the way there.
+*runtime* declared about a container — an exit, a restart, an OOM kill — so a
+worker that is alive and blocked declares nothing. An empty listing means *proximo
+saw nothing happen*. Before concluding anything, read the service's **readings**
+and its output, as [`references/transcript.md`](references/transcript.md) lays out.
 
 **A call to a local container goes through its route.** A request that checks a
 service running in a local container — `curl`, `wget`, a test suite, a script —
@@ -103,8 +91,8 @@ certificate that is refused is itself the finding: run `proximo doctor`, read
 `/etc/hosts` entry each answer a different question and hide the one you were
 asked. Any other host — `google.com`, a staging API — is outside proximo: call it
 as it is. A Project's container calls a route the same way once it pins the
-qualified host and trusts the CA: [`references/routing.md`](references/routing.md),
-*Calling a route from another container*.
+qualified host and trusts the CA:
+[calling a route from another container](https://filippolmt.github.io/proximo/routing.html#calling-a-route-from-another-container).
 
 **A hostname is a proximo label.** When a service needs a name, declare it with
 `proximo.hosts` under the configured TLD (`proximo config tld`), or
@@ -128,14 +116,9 @@ bridge shim, and `config` stays on the host. There the TLD is the one of the
 
 **Ask on the qualified host.** Every route answers on two names, and only the
 qualified one stays put: a Collision can move the bare host to another
-container. `traefik.<tld>` is reserved for the stack's dashboard: a container
-claiming it through `proximo.hosts` never gets it, a native `traefik.http.*` rule
-naming it can still answer there, a native `traefik.tcp.*` one never does, and
-`proximo status` reports all three as a Collision. A container withheld for
-another reason has a second row for that host with the reason: fix both. Put the
-qualified host in `--host` and in `curl`, and read it from
+container. Put the qualified host in `--host` and in `curl`, and read it from
 `proximo status --json` (`qualified`) rather than out of the table. A route
 without `qualified` (the stack's own `traefik.<tld>`, a container outside a
-Compose project) has only its bare host: use `bare`. A tool that
-must follow routes without running the CLI — a dev container's hosts sync — reads
-the same document from `routes.json` in `proximo config inventory-dir`.
+Compose project) has only its bare host: use `bare`. A tool that must follow
+routes without running the CLI — a dev container's hosts sync — reads the same
+document from `routes.json` in `proximo config inventory-dir`.
