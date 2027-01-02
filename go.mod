@@ -3,7 +3,7 @@ module github.com/filippolmt/proximo
 go 1.27.5
 
 require (
-	github.com/miekg/dns v1.1.74
+	github.com/miekg/dns v1.1.75
 	github.com/moby/moby/api v1.57.1
 	github.com/moby/moby/client v0.6.4
 	github.com/spf13/cobra v1.10.2
