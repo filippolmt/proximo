@@ -59,7 +59,10 @@ qualified host, and every other host it declared is untouched. The exception is
 `proximo.hosts` claim on it. The container stays reachable at its qualified host
 when it has one, and at its other hosts; otherwise it needs another host. A native
 `traefik.http.*` rule naming it can still answer there, because Traefik serves it
-without proximo: move that rule to another host.
+without proximo: move that rule to another host. A native `traefik.tcp.*` one
+never does. `proximo status` reports all three as a Collision, and a container
+withheld for another reason has a second row for that host with the reason: fix
+both.
 
 So the fix is a choice, and it is the developer's: stop one claimant, or rename
 its host. Meanwhile, use the qualified host.

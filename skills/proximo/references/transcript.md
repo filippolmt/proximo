@@ -75,7 +75,7 @@ proximo errors transcript <incident-id>           # the whole window that Incide
 one when nothing contests it. A contested bare name comes back with its
 candidates rather than a guess — pass one of them.
 
-Two rules before you report anything:
+Three rules before you report anything:
 
 - **A container with no route must ask to be observed.** If the developer's worker
   produces no Incident at all, check the label: `proximo.transcript=true` on that
@@ -84,7 +84,7 @@ Two rules before you report anything:
 - **No Incident does not mean no problem.** A worker that is alive and blocked —
   on a slow query, on a lock, on a queue that never delivers — is healthy, silent,
   and declares nothing. Every `--service` listing carries the **readings**, one
-  per running container: running since when, what the healthcheck says, how many
+  per running container, a one-off excepted: running since when, what the healthcheck says, how many
   restarts, when its output last moved (`"readings"` in `--json`, with anything
   that could not be read under `"unread"`). They are facts, not a verdict — a
   consumer with nothing to do reads identically to a stuck one, because only the

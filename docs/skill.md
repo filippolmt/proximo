@@ -78,6 +78,8 @@ before the answer is known.
 | No route for the container, or one flagged with a warning | how to expose it: the label contract |
 | A route that does not answer, 502s, or a distrusted certificate | how to locate the failure between browser and container |
 | A route that answers, and a page that is wrong | what the browser reported, through Inspection |
+| A request that fails on the server, or a worker that is not progressing | what the container wrote, through Transcripts and Incidents |
+| A route shared with a colleague, or a shared link that fails | what this machine can tell about sharing, and what only the colleague's can |
 
 Two rules run through every branch, and they are the reason the Skill exists at
 all rather than the docs being enough:
